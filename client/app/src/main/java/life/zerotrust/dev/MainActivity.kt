@@ -45,6 +45,9 @@ class MainActivity : Activity() {
     private lateinit var toolbar: TextView
     private lateinit var activityProgress: ProgressBar
     private lateinit var homeQueue: TextView
+    private lateinit var homeServer: TextView
+    private lateinit var homeLast: TextView
+    private lateinit var historyPanel: LinearLayout
     private val navTitles=mutableListOf<String>()
     private var currentPage=0
     private fun rounded(color: Int,radius: Int=24)=GradientDrawable().apply {
@@ -143,7 +146,8 @@ class MainActivity : Activity() {
         page("Home")
         heading("zerotrust")
         label("Private backups • development build")
-        infoCard("Your server","Connect and verify your device in Settings.")
+        homeServer=infoCard("Your server","Not verified in this session")
+        homeLast=infoCard("Last backup","No backup created in this session")
         homeQueue=infoCard("Backup queue",if(queue().exists()) "Pending backup" else "No pending backup")
         button("Back up files",true) { showPage(1) }
         button("Restore backup") { showPage(2) }
@@ -182,7 +186,7 @@ class MainActivity : Activity() {
         }
         button("Load saved credentials") {
             task({ LocalSettings(this).load() }, { values ->
-                endpoint=values.endpoint; serverLabel.text="Server: $endpoint"
+                endpoint=values.endpoint; serverLabel.text="Server: $endpoint"; homeServer.text="Not verified in this session"; homeLast.text="No backup created in this session"; objectId.text.clear(); historyPanel.removeAllViews()
                 device.setText(values.device); token.setText(values.token); key.setText(values.recovery)
                 status.text = "Local credentials loaded"
             })
@@ -200,7 +204,7 @@ class MainActivity : Activity() {
         }
         button("Verify server and device access") {
             val c=connection()
-            task({ request(c,"GET"); Unit },{ status.text="Server and device access verified" })
+            task({ request(c,"GET"); Unit },{ status.text="Server and device access verified"; homeServer.text="Device access verified in this session" })
         }
         val settingsPanel=rootLayout
         page("Backups")
@@ -245,6 +249,8 @@ class MainActivity : Activity() {
         heading("Backup history")
         label("Choose a backup, then restore it to a location you select.")
         button("Browse snapshot history",true) { listObjects(snapshots=true) }
+        historyPanel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        rootLayout.addView(historyPanel)
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
@@ -308,7 +314,7 @@ class MainActivity : Activity() {
                 try {
                     val next=Endpoint.normalize(input.text.toString(),allowLocal())
                     if(next!=endpoint) {
-                        endpoint=next; device.text.clear(); token.text.clear(); key.text.clear(); objectId.text.clear()
+                        endpoint=next; device.text.clear(); token.text.clear(); key.text.clear(); objectId.text.clear(); homeServer.text="Not verified in this session"; homeLast.text="No backup created in this session"; historyPanel.removeAllViews()
                     }
                     serverLabel.text="Server: $endpoint"
                     status.text="Server origin selected. Enter its credentials and verify access."
@@ -411,7 +417,7 @@ class MainActivity : Activity() {
                 val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { readBounded(it,Vault.MAX_FILE) }
                 try { request(c,"PUT",id,Vault.seal(k,id,name,bytes)); id } finally { bytes.fill(0) }
             } finally { k.fill(0) }
-        }, { id -> objectId.setText(id); status.text = "Encrypted backup saved. Object: " + id })
+        }, { id -> objectId.setText(id); status.text = "Backup complete"; homeLast.text="Completed in this session" })
     }
     private fun folderFiles(tree: Uri): List<SourceFile> {
         require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree))
@@ -485,7 +491,7 @@ class MainActivity : Activity() {
                 q.resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
                     { chunks, bytes -> progress("Uploading",chunks,bytes) }, { pauseRequested }, { id, bytes -> remoteMatches(c,id,bytes) },c.endpoint)
             } finally { k.fill(0) }
-        }, { id -> objectId.setText(id); status.text = "Encrypted streaming snapshot saved. Choose restore to save its ZIP archive." })
+        }, { id -> objectId.setText(id); status.text = "Backup complete"; homeLast.text="Completed in this session" })
     }
 
     private fun remoteMatches(c: Connection,id: String,expected: ByteArray): Boolean {
@@ -502,19 +508,50 @@ class MainActivity : Activity() {
                 queue().resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
                     { chunks, bytes -> progress("Resuming",chunks,bytes) },{ pauseRequested },{ id, bytes -> remoteMatches(c,id,bytes) },c.endpoint)
             } finally { k.fill(0) }
-        }, { id -> objectId.setText(id); status.text = "Queued snapshot uploaded" })
+        }, { id -> objectId.setText(id); status.text = "Backup complete"; homeLast.text="Completed in this session" })
     }
 
+    private data class HistoryEntry(val id:String,val title:String,val detail:String)
     private fun listObjects(trash: Boolean = false, snapshots: Boolean = false) {
-        val c = connection()
+        val c=connection()
+        val k=if(snapshots) Vault.key(key.text.toString().trim()) else null
         task({
-            val arr = JSONObject(request(c,"GET",trash=trash,snapshots=snapshots).toString(Charsets.UTF_8)).getJSONArray("objects")
-            require(arr.length() <= 10000)
-            (0 until arr.length()).map { arr.getString(it) }.filter { it.matches(Regex("[a-f0-9]{32}")) }
-        }, { ids ->
-            status.text = ids.size.toString() + if (snapshots) " encrypted snapshots" else if (trash) " objects in trash" else " encrypted objects"
-            if(ids.isNotEmpty()) AlertDialog.Builder(this).setTitle(if (snapshots) "Choose snapshot to restore" else if (trash) "Choose deleted object" else "Choose object")
-                .setItems(ids.toTypedArray()) { _, which -> objectId.setText(ids[which]) }.show()
+            try {
+                val arr=JSONObject(request(c,"GET",trash=trash,snapshots=snapshots).toString(Charsets.UTF_8)).getJSONArray("objects")
+                require(arr.length()<=10000)
+                val ids=(0 until arr.length()).map { arr.getString(it) }.filter { it.matches(Regex("[a-f0-9]{32}")) }
+                ids.take(50).map { id ->
+                    if(k==null) HistoryEntry(id,if(trash) "Deleted backup" else "Encrypted object",id)
+                    else {
+                        val blob=request(c,"GET",id)
+                        try {
+                            val opened=Vault.open(k,id,blob)
+                            try {
+                                if(Vault.kind(blob)=="ZT04") {
+                                    require(opened.name==ChunkedSnapshot.MANIFEST_NAME)
+                                    val m=ChunkedSnapshot.decode(opened.data)
+                                    HistoryEntry(id,m.name.removePrefix("snapshot-").removeSuffix(".zip"),"${m.bytes / (1024*1024)} MiB • encrypted archive")
+                                } else HistoryEntry(id,opened.name,"Encrypted archive")
+                            } finally { opened.data.fill(0) }
+                        } finally { blob.fill(0) }
+                    }
+                } to ids.size
+            } finally { k?.fill(0) }
+        }, { result ->
+            val (entries,total)=result
+            status.text=if(total==0) "No backups found" else "Showing ${entries.size} of $total backups"
+            historyPanel.removeAllViews()
+            for(entry in entries) {
+                historyPanel.addView(Button(this).apply {
+                    text=entry.title+"\n"+entry.detail; setAllCaps(false); gravity=Gravity.START or Gravity.CENTER_VERTICAL
+                    setTextColor(Color.WHITE); background=rounded(cardColor,18); setPadding(dp(16),dp(12),dp(16),dp(12))
+                    setOnClickListener { if(!busy) { objectId.setText(entry.id); status.text="Backup selected" } }
+                },LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) })
+            }
+            if(entries.isNotEmpty()) AlertDialog.Builder(this).setTitle(if(trash) "Choose deleted backup" else "Choose backup")
+                .setItems(entries.map { it.title+" — "+it.detail }.toTypedArray()) { _,which ->
+                    objectId.setText(entries[which].id); status.text="Backup selected"
+                }.show()
         })
     }
     private fun restore() {
