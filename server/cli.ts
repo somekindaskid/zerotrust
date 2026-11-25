@@ -55,7 +55,7 @@ async function main() {
       }
     } else if (cmd === 'start') {
       if (!Object.keys(devices).length) throw new Error('Create a development device first');
-      const quotaMiB = Number(process.env.ZT_DEVICE_QUOTA_MIB || '128');
+      const quotaMiB = Number(process.env.ZT_DEVICE_QUOTA_MIB || '1024');
       if (!Number.isSafeInteger(quotaMiB) || quotaMiB < 16 || quotaMiB > 102400) throw new Error('ZT_DEVICE_QUOTA_MIB must be an integer from 16 to 102400');
       const server = await createBackupServer(data, devices, quotaMiB * 1024 * 1024);
       await new Promise<void>((ok,fail)=>{
