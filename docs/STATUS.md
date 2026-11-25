@@ -16,3 +16,7 @@ Test record:
 Remaining: reviewed production crypto/recovery/TLS, Keystore storage, snapshots, folder support, resumable/incremental and scheduled jobs, admin UI, retention, consent-based export (no unattended disclosure), signed updates, release pipeline/Loof, dependency locking, full platform and adversarial tests.
 
 No production release, signing credentials or real backup data. Use only synthetic files in local development. See DEV-PROTOCOL.md for exact prototype limits.
+
+## Recovery and storage branch
+
+Added device-scoped recoverable trash, quota accounting for trash, Android trash selection and recovery, and offline rotation of active device access tokens. Added integration assertions for trash listing, isolation, rejected reuse of trashed IDs and restoration. These branch changes have not yet been built or executed in CI; earlier test claims are historical and have not been independently reproduced in this turn. No production readiness claim. Full build, Loof endpoint validation, platform/device tests, persistent keys and reviewed production protocol remain outstanding.
