@@ -9,6 +9,11 @@ import android.os.Build
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
+import android.view.View
+import android.view.Gravity
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
 import android.text.InputType
@@ -33,20 +38,60 @@ class MainActivity : Activity() {
     private var endpoint = Endpoint.LOCAL
     private fun allowLocal() = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-    private fun page(title: String) {
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(18),dp(12),dp(18),dp(22))
+    private val surface=Color.rgb(20,20,22)
+    private val cardColor=Color.rgb(37,37,41)
+    private val accent=Color.rgb(201,190,250)
+    private val muted=Color.rgb(190,188,199)
+    private lateinit var toolbar: TextView
+    private lateinit var activityProgress: ProgressBar
+    private lateinit var homeQueue: TextView
+    private val navTitles=mutableListOf<String>()
+    private var currentPage=0
+    private fun rounded(color: Int,radius: Int=24)=GradientDrawable().apply {
+        setColor(color); cornerRadius=dp(radius).toFloat()
+    }
+    private fun showPage(index: Int) {
+        if(index !in 0 until pages.childCount) return
+        currentPage=index
+        for(i in 0 until pages.childCount) pages.getChildAt(i).visibility=if(i==index) View.VISIBLE else View.GONE
+        toolbar.text=navTitles[index]
+        for(i in 0 until tabs.childCount) {
+            val item=tabs.getChildAt(i) as Button
+            item.setTextColor(if(i==index) accent else muted)
+            item.background=rounded(if(i==index) cardColor else surface,20)
+            item.isSelected=i==index
         }
-        val scroll = ScrollView(this).apply { addView(panel); visibility = if(pages.childCount==0) android.view.View.VISIBLE else android.view.View.GONE }
+        if(::homeQueue.isInitialized) homeQueue.text=if(queue().exists()) "Pending backup • resume or discard" else "No pending backup"
+    }
+    private fun page(title: String) {
+        val index=pages.childCount
+        navTitles.add(title)
+        val panel=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL; setPadding(dp(20),dp(16),dp(20),dp(24))
+        }
+        val scroll=ScrollView(this).apply { addView(panel); isFillViewport=true; visibility=View.GONE }
         pages.addView(scroll,FrameLayout.LayoutParams(-1,-1))
         tabs.addView(Button(this).apply {
-            text=title; textSize=12f; setAllCaps(false)
-            setOnClickListener {
-                for(i in 0 until pages.childCount) pages.getChildAt(i).visibility=android.view.View.GONE
-                scroll.visibility=android.view.View.VISIBLE
-            }
-        },LinearLayout.LayoutParams(0,-2,1f))
+            text=title; textSize=12f; setAllCaps(false); minHeight=dp(56)
+            minimumWidth=0; minWidth=0; setPadding(dp(2),0,dp(2),0)
+            contentDescription=title+" tab"
+            setOnClickListener { showPage(index) }
+        },LinearLayout.LayoutParams(0,dp(64),1f))
         rootLayout=panel
+    }
+    private fun heading(value:String) {
+        label(value).apply { textSize=24f; setTextColor(Color.WHITE); setTypeface(typeface,android.graphics.Typeface.BOLD) }
+    }
+    private fun infoCard(title:String,detail:String):TextView {
+        val panel=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL; background=rounded(cardColor)
+            setPadding(dp(16),dp(14),dp(16),dp(14))
+        }
+        panel.addView(TextView(this).apply { text=title; textSize=16f; setTextColor(Color.WHITE) })
+        val body=TextView(this).apply { text=detail; textSize=14f; setTextColor(muted); setPadding(0,dp(5),0,0) }
+        panel.addView(body)
+        rootLayout.addView(panel,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
+        return body
     }
     private lateinit var device: EditText
     private lateinit var token: EditText
@@ -70,7 +115,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        val shell=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(15,17,20)) }
+        val shell=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(surface) }
         setContentView(shell)
         shell.setOnApplyWindowInsetsListener { view, insets ->
             @Suppress("DEPRECATION")
@@ -78,20 +123,35 @@ class MainActivity : Activity() {
             insets
         }
         shell.requestApplyInsets()
-        shell.addView(TextView(this).apply {
-            text="zerotrust"; textSize=28f; setTextColor(Color.WHITE); setPadding(dp(18),dp(12),dp(18),dp(4))
-        })
+        toolbar=TextView(this).apply {
+            text="zerotrust"; textSize=26f; setTextColor(Color.WHITE); setPadding(dp(20),dp(14),dp(20),dp(6))
+        }
+        shell.addView(toolbar)
         status=TextView(this).apply {
             text=if(queue().exists()) "Pending encrypted queue found. Resume or discard it." else "Development build • synthetic data only"
             setTextColor(Color.rgb(190,205,214)); setPadding(dp(18),dp(4),dp(18),dp(10))
         }
         shell.addView(status)
-        tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-        shell.addView(tabs)
+        activityProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate=true; indeterminateTintList=ColorStateList.valueOf(accent); visibility=View.GONE
+        }
+        shell.addView(activityProgress,LinearLayout.LayoutParams(-1,dp(4)))
+        tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; setBackgroundColor(surface); setPadding(dp(6),dp(4),dp(6),dp(4)) }
         pages=FrameLayout(this)
         shell.addView(pages,LinearLayout.LayoutParams(-1,0,1f))
-        page("Connect")
-        label("Server and recovery credentials").textSize=22f
+        shell.addView(tabs)
+        page("Home")
+        heading("zerotrust")
+        label("Private backups • development build")
+        infoCard("Your server","Connect and verify your device in Settings.")
+        homeQueue=infoCard("Backup queue",if(queue().exists()) "Pending backup" else "No pending backup")
+        button("Back up files",true) { showPage(1) }
+        button("Restore backup") { showPage(2) }
+        button("Set up / connect server") { showPage(3) }
+        button("Resume backup") { showPage(1); resumeQueued() }
+        // Build Settings first, then move its page and tab to the end.
+        page("Settings")
+        heading("Server and recovery")
         serverLabel=label("Server: $endpoint")
         button("Confirm server endpoint") { chooseEndpoint() }
         label("Use a trusted HTTPS server, or the local USB-only debug endpoint. Never ignore certificate errors.")
@@ -142,8 +202,9 @@ class MainActivity : Activity() {
             val c=connection()
             task({ request(c,"GET"); Unit },{ status.text="Server and device access verified" })
         }
-        page("Backup")
-        label("Backup workspace").textSize=22f
+        val settingsPanel=rootLayout
+        page("Backups")
+        heading("Create backup")
         selection = label("No file selected")
         button("Choose files") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -158,9 +219,14 @@ class MainActivity : Activity() {
         button("Clear selection") {
             selected = emptyList(); selectedFolder = null; selection.text = "No files selected"
         }
-        button("Encrypt selected file") { backup() }
-        button("Prepare and upload encrypted snapshot") { snapshot() }
-        button("Incremental snapshot using selected history ID") { snapshot(incremental=true) }
+        heading("Backup type")
+        infoCard("Full backup","Create a new encrypted archive of your selected files.")
+        button("Create full backup",true) { snapshot() }
+        infoCard("Incremental backup","Reuse matching chunks from a previous backup. Select a baseline before starting.")
+        button("Choose previous backup") { listObjects(snapshots=true) }
+        button("Create incremental backup") { snapshot(incremental=true) }
+        button("Single file backup (8 MiB maximum)") { backup() }
+        heading("Pending backup")
         button("Resume queued snapshot") { resumeQueued() }
         rootLayout.addView(Button(this).apply {
             text = "Pause upload"
@@ -176,16 +242,17 @@ class MainActivity : Activity() {
                 .setPositiveButton("Discard") { _,_ -> task({ queue().discard() }, { status.text = "Local queue discarded" }) }.show()
         }
         page("Restore")
-        label("Encrypted snapshot history").textSize=22f
-        button("Browse snapshot history") { listObjects(snapshots=true) }
+        heading("Backup history")
+        label("Choose a backup, then restore it to a location you select.")
+        button("Browse snapshot history",true) { listObjects(snapshots=true) }
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
         button("Move selected object to trash") { deleteObject() }
         button("List trash") { listObjects(true) }
         button("Recover selected object from trash") { recoverObject() }
-        page("Settings")
-        label("Backup reminders").textSize=22f
+        rootLayout=settingsPanel
+        heading("Backup reminders")
         reminderLabel=label(if(BackupReminder.enabled(this)) "Reminders enabled" else "Reminders off")
         label("Reminders only. Android never reads files or sends backups on a reminder.")
         button("Daily reminder") { requestReminder(1) }
@@ -203,6 +270,14 @@ class MainActivity : Activity() {
             }, 23)
         }
         label("In-app installation and trusted online update checks remain disabled.")
+        // Settings is built before Backups so credential fields are always initialized.
+        val settingsPage=pages.getChildAt(1)
+        pages.removeViewAt(1); pages.addView(settingsPage)
+        val settingsTab=tabs.getChildAt(1)
+        tabs.removeViewAt(1); tabs.addView(settingsTab)
+        navTitles.removeAt(1); navTitles.add("Settings")
+        for(i in 0 until tabs.childCount) tabs.getChildAt(i).setOnClickListener { showPage(i) }
+        showPage(0)
     }
 
     private fun requestReminder(days: Int) {
@@ -240,20 +315,26 @@ class MainActivity : Activity() {
                 } catch(_: Exception) { status.text="Invalid endpoint. Use a verified HTTPS origin." }
             }.show()
     }
-    private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,dp(8),0,dp(8)); rootLayout.addView(this) }
+    private fun label(text: String) = TextView(this).apply { this.text = text; textSize=15f; setTextColor(muted); setPadding(0,dp(8),0,dp(8)); rootLayout.addView(this) }
     private fun field(hintText: String, secret: Boolean = false) = EditText(this).apply {
         hint = hintText; setSingleLine(true); setSaveEnabled(false)
         inputType = InputType.TYPE_CLASS_TEXT or if(secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
-        rootLayout.addView(this)
+        setTextColor(Color.WHITE); setHintTextColor(muted)
+        background=rounded(cardColor,16); setPadding(dp(16),dp(14),dp(16),dp(14))
+        rootLayout.addView(this,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
     }
-    private fun button(title: String, action: () -> Unit) {
+    private fun button(title: String, primary:Boolean=false, action: () -> Unit) {
         rootLayout.addView(Button(this).apply {
-            text = title; setAllCaps(false); setOnClickListener {
+            text = title; setAllCaps(false); textSize=15f
+            setTextColor(if(primary) Color.rgb(35,28,58) else Color.WHITE)
+            background=RippleDrawable(ColorStateList.valueOf(0x22ffffff),rounded(if(primary) accent else cardColor,24),null)
+            minHeight=dp(52); setPadding(dp(16),dp(8),dp(16),dp(8))
+            setOnClickListener {
                 if (busy || pending != null || pendingStream != null) status.text = "Finish the current action first"
                 else try { action() } catch (_: Exception) { status.text = "Check the required inputs and try again." }
             }
-        })
+        },LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) })
     }
     private fun connection(): Connection {
         val d = device.text.toString().trim(); val t = token.text.toString().trim()
@@ -303,12 +384,13 @@ class MainActivity : Activity() {
         }
     }
     private fun <T> task(job: () -> T, done: (T) -> Unit, discard: (T) -> Unit = {}) {
-        busy = true; status.text = "Working…"
+        busy = true; status.text = "Working…"; activityProgress.visibility=View.VISIBLE
         worker.execute {
             val result = runCatching(job)
             runOnUiThread {
-                busy = false; uploading = false
+                busy = false; uploading = false; activityProgress.visibility=View.GONE
                 if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
+                homeQueue.text=if(queue().exists()) "Pending backup • resume or discard" else "No pending backup"
                 result.onSuccess(done).onFailure { status.text = "Operation paused or failed. Resume an existing queued snapshot or check connection, credentials, key and quota. If restoring, check for an incomplete destination file." }
             }
         }
