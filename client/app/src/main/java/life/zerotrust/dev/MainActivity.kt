@@ -53,6 +53,32 @@ class MainActivity : Activity() {
             }
             layout.addView(this)
         }
+        button("Save credentials on this phone") {
+            val values = LocalSettings.Values(device.text.toString().trim(),token.text.toString().trim(),key.text.toString().trim())
+            AlertDialog.Builder(this).setTitle("Save locally?")
+                .setMessage("Only save on your own trusted test device. The app protects these values using Android Keystore. Keep an independent copy of the recovery key; uninstalling or resetting the phone can destroy the local copy.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Save") { _,_ ->
+                    task({ LocalSettings(this).save(values) }, { status.text = "Credentials saved locally" })
+                }.show()
+        }
+        button("Load saved credentials") {
+            task({ LocalSettings(this).load() }, { values ->
+                device.setText(values.device); token.setText(values.token); key.setText(values.recovery)
+                status.text = "Local credentials loaded"
+            })
+        }
+        button("Clear local credentials") {
+            AlertDialog.Builder(this).setTitle("Clear this phone's saved credentials?")
+                .setMessage("This does not delete backups. Make sure you have kept your recovery key and access details separately.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Clear") { _,_ ->
+                    task({ LocalSettings(this).clear() }, {
+                        device.text.clear(); token.text.clear(); key.text.clear()
+                        status.text = "Local credentials cleared"
+                    })
+                }.show()
+        }
         selection = label("No file selected")
         button("Choose a file") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -66,7 +92,7 @@ class MainActivity : Activity() {
         button("Move selected object to trash") { deleteObject() }
         button("List trash") { listObjects(true) }
         button("Recover selected object from trash") { recoverObject() }
-        status = label("Ready. No keys or tokens are saved by this prototype.")
+        status = label("Ready. Credentials stay in memory unless you explicitly save them.")
     }
 
     private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,12,0,12); layout.addView(this) }
