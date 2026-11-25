@@ -59,3 +59,7 @@ The preceding reliability build (CI run #14, commit 0c3a6c2) passed Android and 
 ## GrapheneOS-inspired UI pass
 
 Added charcoal/lavender native Android controls, bottom navigation, Home dashboard, first-run welcome, simplified backup actions, loading indicator and authenticated snapshot history (bounded to 50 entries). Snapshot labels and sizes derive from decrypted manifests; no fabricated statistics. Existing encryption and explicitly selected file flow retained. This is a native Views implementation inspired by Material 3, not the full Compose Material 3 library. Multi-step onboarding, paginated history, exact progress percentages and physical-device visual/accessibility testing remain pending. New build not yet verified. No new dependencies.
+
+## Guided onboarding
+
+Added three-step server verification, recovery-key entry/generation with separate-copy acknowledgement, and optional Keystore-backed credential save. First-run and repeat setup supported. Server credentials are not committed to the main UI until setup finishes. Existing backup protocol unchanged. CI and device validation pending; no claim of successful physical-device testing. Persistent APK signing remains optional and requires operator-provisioned secrets; signed online update trust anchor remains undecided.
