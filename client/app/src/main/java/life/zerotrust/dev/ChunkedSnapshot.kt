@@ -81,16 +81,23 @@ object ChunkedSnapshot {
 
     /** PUT receives one immutable ciphertext at a time. Manifest is published last. */
     fun backup(key: ByteArray, sources: List<Source>, put: (String,ByteArray)->Unit,
-               progress: (Int,Long)->Unit = { _,_ -> }, now: Instant = Instant.now()): String {
+               progress: (Int,Long)->Unit = { _,_ -> }, now: Instant = Instant.now(), reuse: (Int,ByteArray)->Part? = { _,_ -> null }): String {
         require(sources.size in 1..MAX_FILES)
         var sent = 0L; var count = 0
         val sink = Sink { bytes ->
-            val id = Vault.newId()
-            val blob = Vault.sealChunk(key,id,CHUNK_NAME,bytes)
-            try { put(id,blob) } finally { blob.fill(0) }
+            val reused = reuse(count,bytes)
+            val part = if(reused != null) {
+                require(reused.bytes == bytes.size)
+                reused
+            } else {
+                val id = Vault.newId()
+                val blob = Vault.sealChunk(key,id,CHUNK_NAME,bytes)
+                try { put(id,blob) } finally { blob.fill(0) }
+                Part(id,bytes.size)
+            }
             sent += bytes.size; count++
             progress(count,sent)
-            Part(id,bytes.size)
+            part
         }
         val buf = ByteArray(64 * 1024)
         val metadata = StringBuilder("Original names: UTF-8/base64url.\n")
@@ -104,7 +111,7 @@ object ChunkedSnapshot {
                         if(Character.isISOControl(ch) || ch in "\\/:*?\"<>|") '_' else ch
                     }.joinToString("").trim().trimEnd('.').take(100).ifBlank { "file" }
                     val name = "files/" + (index+1).toString().padStart(4,'0') + "_" + safe
-                    zip.putNextEntry(ZipEntry(name).apply { time = now.toEpochMilli() })
+                    zip.putNextEntry(ZipEntry(name).apply { time = 946684800000L })
                     source.open().use { input ->
                         while(true) {
                             if(Thread.currentThread().isInterrupted) throw InterruptedException()
@@ -120,7 +127,7 @@ object ChunkedSnapshot {
                     metadata.append(name).append('\t')
                         .append(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(rawName)).append('\n')
                 }
-                zip.putNextEntry(ZipEntry("snapshot-info.txt").apply { time = now.toEpochMilli() })
+                zip.putNextEntry(ZipEntry("snapshot-info.txt").apply { time = 946684800000L })
                 zip.write(metadata.toString().toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
             }
