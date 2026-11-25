@@ -13,3 +13,11 @@ Deletion moves ciphertext into device-scoped trash; trash counts toward quota. A
 ## Streaming storage quota
 
 The development server started through the CLI defaults to 1,024 MiB per enrolled device. Before starting, a local operator can set ZT_DEVICE_QUOTA_MIB (integer 16–102400); for example in PowerShell set `$env:ZT_DEVICE_QUOTA_MIB = '10240'` for a 10 GiB limit. Use only a dedicated test storage volume with adequate capacity. This is a quota, not reserved disk space. Existing 10,000 objects/device cap remains. Active and trashed ciphertext, including chunks from abandoned uploads, counts against quota. Snapshot trash moves the manifest only; chunks are retained, and safe garbage collection is pending. No permanent purge, global disk quota or production exposure is supported.
+
+## Local Windows dashboard
+
+From the extracted server folder on Windows, open the PowerShell script `admin.ps1` in a trusted local PowerShell session. It displays encrypted object counts, active/trash bytes, enrolled and retained/revoked device IDs, configured per-device quota and available disk space when available. Refresh manually. The script runs a read-only Node storage report (also available as `npm run report`) and opens no network listener. Set ZT_DATA_DIR and ZT_DEVICE_QUOTA_MIB in the same local environment as the server. Counts are estimates if writes are concurrent. Existing offline CLI remains the device-management interface; stop the server before registry changes. Individual chunk deletion is blocked because the server cannot determine authenticated encrypted manifest references. Safe orphan cleanup requires a separately reviewed design.
+
+## Offline release metadata
+
+`npm run release -- sign PLATFORM ARTIFACT MANIFEST PRIVATE_KEY_PEM VERSION COMMIT` creates an Ed25519-signed manifest for a local artifact; `npm run release -- verify PLATFORM ARTIFACT MANIFEST TRUSTED_PUBLIC_KEY_PEM` verifies platform, signature, SHA-256 and size. PLATFORM is android or windows. Use separately protected keys and a public key obtained through a trusted channel, not downloaded alongside an untrusted artifact. Keep private keys out of the repository and CI logs. This does not sign the APK, install updates, enforce version monotonicity or establish a production trust root. CI continues to distribute unsigned-metadata development artifacts only.
