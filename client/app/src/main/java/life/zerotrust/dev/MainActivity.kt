@@ -35,6 +35,9 @@ class MainActivity : Activity() {
     private data class RestorePlan(val opened: Vault.Opened?, val stream: PendingStream?)
     private var pendingStream: PendingStream? = null
     private var busy = false
+    @Volatile private var pauseRequested = false
+    private var uploading = false
+    private fun queue() = UploadQueue(java.io.File(noBackupFilesDir,"upload-queue"))
     private data class Connection(val device: String, val token: String)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,7 +104,21 @@ class MainActivity : Activity() {
             selected = emptyList(); selectedFolder = null; selection.text = "No files selected"
         }
         button("Encrypt selected file") { backup() }
-        button("Create encrypted snapshot of selection") { snapshot() }
+        button("Prepare and upload encrypted snapshot") { snapshot() }
+        button("Resume queued snapshot") { resumeQueued() }
+        rootLayout.addView(Button(this).apply {
+            text = "Pause upload"
+            setOnClickListener {
+                if(uploading) { pauseRequested = true; status.text = "Pausing after current request…" }
+                else status.text = "No active snapshot upload"
+            }
+        })
+        button("Discard local queued snapshot") {
+            AlertDialog.Builder(this).setTitle("Discard queued snapshot?")
+                .setMessage("This deletes the pending encrypted copy on this phone. Already uploaded encrypted chunks remain on the server. Completed server backups are not deleted.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Discard") { _,_ -> task({ queue().discard() }, { status.text = "Local queue discarded" }) }.show()
+        }
         button("Browse snapshot history") { listObjects(snapshots=true) }
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
@@ -109,7 +126,7 @@ class MainActivity : Activity() {
         button("Move selected object to trash") { deleteObject() }
         button("List trash") { listObjects(true) }
         button("Recover selected object from trash") { recoverObject() }
-        status = label("Ready. Credentials stay in memory unless you explicitly save them.")
+        status = label(if(queue().exists()) "Pending encrypted queue found. Resume or discard it." else "Ready. Credentials stay in memory unless you explicitly save them.")
     }
 
     private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,12,0,12); rootLayout.addView(this) }
@@ -179,9 +196,9 @@ class MainActivity : Activity() {
         worker.execute {
             val result = runCatching(job)
             runOnUiThread {
-                busy = false
+                busy = false; uploading = false
                 if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
-                result.onSuccess(done).onFailure { status.text = "Operation failed. Check connection, credentials, key and quota. If restoring, check for an incomplete destination file." }
+                result.onSuccess(done).onFailure { status.text = "Operation paused or failed. Resume an existing queued snapshot or check connection, credentials, key and quota. If restoring, check for an incomplete destination file." }
             }
         }
     }
@@ -248,18 +265,33 @@ class MainActivity : Activity() {
                 }.show()
             return
         }
+        require(!queue().exists()) { "Resume or discard the pending snapshot first" }
         val c = connection(); val k = Vault.key(key.text.toString().trim())
+        pauseRequested = false; uploading = true
         task({
             try {
                 val sources = if(tree == null) uris.map { SourceFile(it,displayName(it)) } else folderFiles(tree)
                 val input = sources.map { source ->
                     ChunkedSnapshot.Source(source.path) { requireNotNull(contentResolver.openInputStream(source.uri)) }
                 }
-                ChunkedSnapshot.backup(k,input,{ id, blob ->
-                    retry { request(c,"PUT",id,blob); Unit }
-                },{ chunks, bytes -> progress("Uploading",chunks,bytes) })
+                val q = queue()
+                q.prepare(c.device,k,input) { chunks, bytes -> progress("Preparing encrypted queue",chunks,bytes) }
+                q.resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
+                    { chunks, bytes -> progress("Uploading",chunks,bytes) }, { pauseRequested })
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Encrypted streaming snapshot saved. Choose restore to save its ZIP archive." })
+    }
+
+    private fun resumeQueued() {
+        require(queue().exists())
+        val c = connection(); val k = Vault.key(key.text.toString().trim())
+        pauseRequested = false; uploading = true
+        task({
+            try {
+                queue().resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
+                    { chunks, bytes -> progress("Resuming",chunks,bytes) },{ pauseRequested })
+            } finally { k.fill(0) }
+        }, { id -> objectId.setText(id); status.text = "Queued snapshot uploaded" })
     }
 
     private fun listObjects(trash: Boolean = false, snapshots: Boolean = false) {
