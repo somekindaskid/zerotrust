@@ -1,6 +1,6 @@
 # Development-only protocol 0.1
 
-This is a small prototype, **not the approved production protocol**. It uses synthetic files of at most 8 MiB; no folders, automatic jobs, snapshots, incremental transfer, export, or remote network access.
+This is a small prototype, **not the approved production protocol**. It uses synthetic files of at most 8 MiB; manual bounded multi-file and folder snapshots; no automatic jobs, incremental transfer, export, or remote network access.
 
 The development Android APK uses an explicit system file picker. Windows binds only to 127.0.0.1:8787. A developer-controlled USB adb reverse connection provides local testing; never expose this cleartext endpoint to a LAN or internet. The release manifest disables cleartext and is not deployable. Production requires independently reviewed HTTPS enrolment, key hierarchy, Keystore integration, recovery and authenticated snapshot design.
 
@@ -11,3 +11,9 @@ Each object uses an independent random 128-bit hex ID. Wire bytes: ASCII ZT01, 1
 API at /v1/devices/{device}/objects: GET lists opaque IDs. PUT /{id} uploads exact ciphertext (application/octet-stream, fixed content length); identical retries return 200, different bytes under same ID return 409, new writes return 201. GET /{id} returns ciphertext; DELETE /{id} moves ciphertext into device-scoped trash. GET /v1/devices/{device}/trash lists opaque trash IDs; POST /v1/devices/{device}/trash/{id} returns a selected object to active storage. The same device credential is required; trash counts toward quota and object IDs cannot be overwritten while in trash. No purge endpoint. Each operation requires the device bearer token. No arbitrary filenames or paths. Quota: 128 MiB and 10,000 objects/device; global quotas and abuse protection are pending. Local CLI handles token enrolment/revocation and stats with the server stopped.
 
 Known limits: no HTTPS, no rollback protection, no backup catalogue integrity, no automatic retention or permanent purge, no automatic retry after app restart, no verified device-side persistence tests, no full Android lifecycle or Windows tests, no independent review. The server learns ciphertext sizes and object IDs and can destroy or withhold data. A failed destination write can leave a partial file. Do not use with real data.
+
+## Snapshot extension
+
+ZT02 is a development-only snapshot envelope with the same nonce/tag/plaintext layout as ZT01, but AAD is the ASCII string zerotrust-dev-v2: followed by the opaque object ID. A ZT01 object cannot authenticate as ZT02 or vice versa. Its authenticated name is a timestamped ZIP filename and payload is the bounded ZIP described in client/README.md. Both formats share the existing prototype key and random nonce strategy; the production key lifecycle remains unreviewed.
+
+The server accepts both formats on PUT and lists active ZT02 IDs using GET /v1/devices/{device}/snapshots. Listing is an authenticated server operation but is not cryptographic proof of history completeness. The client authenticates each object before saving it. The visible format marker leaks object type. Snapshots use the same quotas and trash API as regular objects.
