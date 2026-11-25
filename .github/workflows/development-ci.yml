@@ -5,6 +5,11 @@ on:
     branches: [main, dev/recovery-and-storage]
   pull_request:
   workflow_dispatch:
+    inputs:
+      signed_android:
+        description: Build a persistently signed development APK (requires signing environment)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,7 +37,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path out -Force | Out-Null
-          Compress-Archive -Path server/package.json,server/server.ts,server/cli.ts,server/storage-report.ts,server/admin.ps1,server/release-manifest.ts,server/README.md -DestinationPath out/zerotrust-windows.zip -Force
+          Compress-Archive -Path server/package.json,server/server.ts,server/cli.ts,server/storage-report.ts,server/admin.ps1,server/release-manifest.ts,server/cleanup.ts,server/README.md -DestinationPath out/zerotrust-windows.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: zerotrust-development-windows
@@ -120,3 +125,51 @@ jobs:
           upload zerotrust-android "$LOOF_ANDROID_UPLOAD_KEY" "$android.sha256" "development/$BUILD_SHA/app-debug.apk.sha256"
           upload zerotrust-windows "$LOOF_WINDOWS_UPLOAD_KEY" "$windows" "development/$BUILD_SHA/zerotrust-windows.zip"
           upload zerotrust-windows "$LOOF_WINDOWS_UPLOAD_KEY" "$windows.sha256" "development/$BUILD_SHA/zerotrust-windows.zip.sha256"
+
+  android-signed:
+    name: Optional persistently signed development APK
+    if: github.event_name == 'workflow_dispatch' && inputs.signed_android && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/recovery-and-storage')
+    environment: android-signing
+    needs: [android, server]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v4.0.3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
+      - name: Build with owner-managed keystore
+        working-directory: client
+        shell: bash
+        env:
+          ZT_KEYSTORE_B64: ${{ secrets.ZT_KEYSTORE_B64 }}
+          ZT_SIGNING_STORE_PASSWORD: ${{ secrets.ZT_SIGNING_STORE_PASSWORD }}
+          ZT_SIGNING_KEY_ALIAS: ${{ secrets.ZT_SIGNING_KEY_ALIAS }}
+          ZT_SIGNING_KEY_PASSWORD: ${{ secrets.ZT_SIGNING_KEY_PASSWORD }}
+          ZT_SIGNING_STORE_FILE: ${{ runner.temp }}/zerotrust-development-signing.jks
+          ZT_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$ZT_SIGNING_STORE_FILE"' EXIT
+          test -n "$ZT_KEYSTORE_B64"
+          test -n "$ZT_SIGNING_STORE_PASSWORD"
+          test -n "$ZT_SIGNING_KEY_ALIAS"
+          test -n "$ZT_SIGNING_KEY_PASSWORD"
+          printf '%s' "$ZT_KEYSTORE_B64" | base64 --decode > "$ZT_SIGNING_STORE_FILE"
+          unset ZT_KEYSTORE_B64
+          gradle --no-daemon :app:assembleDebug
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zerotrust-signed-development-apk
+          path: client/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
