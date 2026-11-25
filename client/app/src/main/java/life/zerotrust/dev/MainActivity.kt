@@ -157,7 +157,7 @@ class MainActivity : Activity() {
         page("Settings")
         heading("Server and recovery")
         serverLabel=label("Server: $endpoint")
-        button("Confirm server endpoint") { chooseEndpoint() }
+        button("Set server") { chooseEndpoint() }
         label("Use a trusted HTTPS server, or the local USB-only debug endpoint. Never ignore certificate errors.")
         device = field("Device ID")
         token = field("Access token",true)
@@ -197,12 +197,13 @@ class MainActivity : Activity() {
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Clear") { _,_ ->
                     task({ LocalSettings(this).clear() }, {
-                        device.text.clear(); token.text.clear(); key.text.clear()
+                        device.text.clear(); token.text.clear(); key.text.clear(); objectId.text.clear(); historyPanel.removeAllViews()
+                        homeServer.text="Not verified in this session"; homeLast.text="No backup created in this session"
                         status.text = "Local credentials cleared"
                     })
                 }.show()
         }
-        button("Verify server and device access") {
+        button("Test connection",true) {
             val c=connection()
             task({ request(c,"GET"); Unit },{ status.text="Server and device access verified"; homeServer.text="Device access verified in this session" })
         }
@@ -231,7 +232,7 @@ class MainActivity : Activity() {
         button("Create incremental backup") { snapshot(incremental=true) }
         button("Single file backup (8 MiB maximum)") { backup() }
         heading("Pending backup")
-        button("Resume queued snapshot") { resumeQueued() }
+        button("Resume backup") { resumeQueued() }
         rootLayout.addView(Button(this).apply {
             text = "Pause upload"
             setOnClickListener {
@@ -253,7 +254,7 @@ class MainActivity : Activity() {
         rootLayout.addView(historyPanel)
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
-        button("Restore selected object") { restore() }
+        button("Restore selected backup",true) { restore() }
         button("Move selected object to trash") { deleteObject() }
         button("List trash") { listObjects(true) }
         button("Recover selected object from trash") { recoverObject() }
@@ -284,6 +285,15 @@ class MainActivity : Activity() {
         navTitles.removeAt(1); navTitles.add("Settings")
         for(i in 0 until tabs.childCount) tabs.getChildAt(i).setOnClickListener { showPage(i) }
         showPage(0)
+        if(!getPreferences(MODE_PRIVATE).getBoolean("welcome_seen",false)) {
+            AlertDialog.Builder(this).setTitle("Welcome to zerotrust")
+                .setMessage("Back up selected files to your own server. Your recovery key stays on your device. Start by connecting your server, verifying access, and creating or entering your recovery key. Keep a separate copy of that key. Development build: use test files only.")
+                .setNegativeButton("Later",null)
+                .setPositiveButton("Get started") { _,_ ->
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("welcome_seen",true).apply()
+                    showPage(3)
+                }.show()
+        }
     }
 
     private fun requestReminder(days: Int) {
