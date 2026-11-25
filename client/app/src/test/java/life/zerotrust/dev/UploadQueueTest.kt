@@ -27,15 +27,17 @@ class UploadQueueTest {
             }.isFailure)
             assertEquals(1,stored.size)
             assertTrue(UploadQueue(root).exists())
+            var unexpectedUploads=0
             assertTrue(runCatching {
-                UploadQueue(root).resume(Vault.newId(),key,{ _,_ -> fail("unexpected upload") })
+                UploadQueue(root).resume(Vault.newId(),key,{ _,_ -> unexpectedUploads++ })
             }.isFailure)
             assertTrue(runCatching {
-                UploadQueue(root).resume(device,Vault.key(Vault.newKey()),{ _,_ -> fail("unexpected upload") })
+                UploadQueue(root).resume(device,Vault.key(Vault.newKey()),{ _,_ -> unexpectedUploads++ })
             }.isFailure)
             assertTrue(runCatching {
-                UploadQueue(root).resume(device,key,{ _,_ -> fail("unexpected upload") },paused={true})
+                UploadQueue(root).resume(device,key,{ _,_ -> unexpectedUploads++ },paused={true})
             }.isFailure)
+            assertEquals(0,unexpectedUploads)
             val first=stored.keys.single()
             val completed=UploadQueue(root).resume(device,key,{ oid,blob ->
                 assertNotEquals(first,oid)
@@ -57,7 +59,7 @@ class UploadQueueTest {
             val queue=UploadQueue(root)
             assertTrue(queue.exists())
             assertTrue(runCatching {
-                queue.resume(Vault.newId(),Vault.key(Vault.newKey()),{ _,_ -> fail("unexpected upload") })
+                queue.resume(Vault.newId(),Vault.key(Vault.newKey()),{ _,_ -> error("unexpected upload") })
             }.isFailure)
             queue.discard()
             assertFalse(queue.exists())
