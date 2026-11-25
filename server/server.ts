@@ -107,6 +107,14 @@ export async function createBackupServer(root: string, devices: Devices, quota =
       }
       if (req.method === 'DELETE') {
         const code = await serialize(async () => {
+          // Individual encrypted chunks may belong to one or more snapshots.
+          // Until authenticated reference management is implemented, never delete them.
+          const handle = await open(path,'r');
+          try {
+            const header = Buffer.alloc(4);
+            await handle.read(header,0,4,0);
+            if (header.toString('ascii')==='ZT03') return 409;
+          } finally { await handle.close(); }
           const target = join(trash,id);
           try { await stat(target); return 409; } catch(e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
           await rename(path,target); return 200;
