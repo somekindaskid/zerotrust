@@ -42,7 +42,7 @@ export async function createBackupServer(root: string, devices: Devices, quota =
       if (!authorized(req, devices, device)) { reply(res, 401, {error:'unauthorized'}); return; }
       const dir = join(root, device); await mkdir(dir, {recursive:true});
       const trash = join(dir, '.trash'); await mkdir(trash, {recursive:true});
-      if (collection === 'snapshots') {
+      if (collection === 'snapshots' || (collection === 'objects' && req.method === 'GET' && !id)) {
         if (req.method !== 'GET' || id) { reply(res,405,{error:'method'}); return; }
         const ids = await serialize(async () => {
           const matches: string[] = [];
@@ -51,7 +51,8 @@ export async function createBackupServer(root: string, devices: Devices, quota =
             try {
               const header = Buffer.alloc(4);
               const result = await f.read(header,0,4,0);
-              if (result.bytesRead===4 && header.toString('ascii')==='ZT02') matches.push(name);
+              const kind=header.toString('ascii');
+              if (result.bytesRead===4 && (collection==='snapshots' ? ['ZT02','ZT04'].includes(kind) : kind!=='ZT03')) matches.push(name);
             } finally { await f.close(); }
           }
           return matches;
@@ -74,7 +75,7 @@ export async function createBackupServer(root: string, devices: Devices, quota =
         reply(res,405,{error:'method'}); return;
       }
       if (req.method === 'GET' && !id) {
-        const ids = (await readdir(dir)).filter(x => ID.test(x)).sort(); reply(res, 200, {objects:ids}); return;
+        reply(res,405,{error:'method'}); return;
       }
       if (!id) { reply(res, 405, {error:'method'}); return; }
       const path = join(dir, id);
@@ -87,7 +88,7 @@ export async function createBackupServer(root: string, devices: Devices, quota =
         if (req.headers['content-type'] !== 'application/octet-stream') { reply(res, 415, {error:'type'}); return; }
         let data: Buffer;
         try { data = await body(req); } catch { reply(res, 400, {error:'invalid_body'}); return; }
-        if (!['ZT01','ZT02'].includes(data.subarray(0,4).toString('ascii'))) { reply(res, 400, {error:'format'}); return; }
+        if (!['ZT01','ZT02','ZT03','ZT04'].includes(data.subarray(0,4).toString('ascii'))) { reply(res, 400, {error:'format'}); return; }
         const code = await serialize(async () => {
           try { const existing = await readFile(path); return existing.equals(data) ? 200 : 409; }
           catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
