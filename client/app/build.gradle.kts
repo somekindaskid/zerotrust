@@ -21,3 +21,9 @@ android {
         debug { applicationIdSuffix = ".debug" }
     }
 }
+
+// Run the platform-independent crypto tests on the JVM in CI.
+android.sourceSets.getByName("test").java.srcDir("../tests")
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}
