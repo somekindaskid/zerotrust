@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes, createHash} from 'node:crypto';
 import {createBackupServer} from './server.ts';
-test('authenticated ciphertext storage, isolation, retry, delete', async () => {
+test('authenticated ciphertext storage, isolation, retry, recoverable deletion', async () => {
   const root = await mkdtemp(join(tmpdir(),'zt-'));
   const a = randomBytes(16).toString('hex'), b = randomBytes(16).toString('hex');
   const token = randomBytes(32).toString('base64url');
@@ -29,5 +29,12 @@ test('authenticated ciphertext storage, isolation, retry, delete', async () => {
     assert.deepEqual(await (await fetch(base+a+'/objects',{headers})).json(),{objects:[id]});
     assert.equal((await fetch(url,{method:'DELETE',headers})).status,200);
     assert.equal((await fetch(url,{headers})).status,404);
+    const trash = base+a+'/trash';
+    assert.deepEqual(await (await fetch(trash,{headers})).json(),{objects:[id]});
+    assert.equal((await fetch(base+b+'/trash/'+id,{method:'POST',headers})).status,401);
+    assert.equal((await fetch(url,{method:'PUT',headers,body:data})).status,409);
+    assert.equal((await fetch(trash+'/'+id,{method:'POST',headers})).status,200);
+    assert.deepEqual(Buffer.from(await (await fetch(url,{headers})).arrayBuffer()),data);
+    assert.deepEqual(await (await fetch(trash,{headers})).json(),{objects:[]});
   } finally {await new Promise<void>(resolve=>server.close(()=>resolve())); await rm(root,{recursive:true,force:true});}
 });
