@@ -52,6 +52,8 @@ test('authenticated ciphertext storage, isolation, retry, recoverable deletion',
     assert.deepEqual(await (await fetch(base+a+'/objects',{headers})).json(),{objects:[manifestId,snapshotId].sort()});
     assert.deepEqual(Buffer.from(await (await fetch(chunkUrl,{headers})).arrayBuffer()),chunk);
     assert.equal((await fetch(base+b+'/objects/'+chunkId,{headers})).status,401);
+    assert.equal((await fetch(chunkUrl,{method:'DELETE',headers})).status,409);
+    assert.deepEqual(Buffer.from(await (await fetch(chunkUrl,{headers})).arrayBuffer()),chunk);
     const trash = base+a+'/trash';
     assert.deepEqual(await (await fetch(trash,{headers})).json(),{objects:[id]});
     assert.equal((await fetch(base+b+'/trash/'+id,{method:'POST',headers})).status,401);
