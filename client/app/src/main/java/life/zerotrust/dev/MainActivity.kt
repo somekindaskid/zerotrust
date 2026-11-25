@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.DocumentsContract
 import android.text.InputType
 import android.view.WindowManager
 import android.widget.*
@@ -26,6 +27,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var selection: TextView
     private var selected: List<Uri> = emptyList()
+    private var selectedFolder: Uri? = null
+    private data class SourceFile(val uri: Uri, val path: String)
     private var pending: Vault.Opened? = null
     private var busy = false
     private data class Connection(val device: String, val token: String)
@@ -84,6 +87,14 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }, 10)
+        }
+        button("Choose a folder") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, 12)
+        }
+        button("Clear selection") {
+            selected = emptyList(); selectedFolder = null; selection.text = "No files selected"
         }
         button("Encrypt selected file") { backup() }
         button("Create encrypted snapshot of selection") { snapshot() }
@@ -159,7 +170,7 @@ class MainActivity : Activity() {
         } ?: "backup-file"
     }
     private fun backup() {
-        require(selected.size == 1) { "Select one file or use snapshot" }
+        require(selectedFolder == null && selected.size == 1) { "Select one file or use snapshot" }
         val uri = selected.single(); val c = connection()
         val k = Vault.key(key.text.toString().trim())
         task({
@@ -171,19 +182,61 @@ class MainActivity : Activity() {
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Encrypted backup saved. Object: " + id })
     }
-    private fun snapshot() {
+    private fun folderFiles(tree: Uri): List<SourceFile> {
+        require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree))
+        val results = mutableListOf<SourceFile>()
+        val visited = hashSetOf<String>()
+        val root = DocumentsContract.getTreeDocumentId(tree)
+        var nodes = 0
+        fun visit(parent: String, prefix: String, depth: Int) {
+            require(depth <= 8 && visited.add(parent)) { "Folder depth or cycle limit exceeded" }
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent)
+            val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE)
+            requireNotNull(contentResolver.query(children,columns,null,null,null)).use { cursor ->
+                while (cursor.moveToNext()) {
+                    require(++nodes <= 128) { "Folder entry limit exceeded" }
+                    val id = cursor.getString(0); val name = cursor.getString(1) ?: "file"
+                    require(name.isNotBlank() && name.toByteArray(Charsets.UTF_8).size <= 4096)
+                    val relative = if(prefix.isEmpty()) name else "$prefix/$name"
+                    require(relative.toByteArray(Charsets.UTF_8).size <= 4096)
+                    if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        visit(id,relative,depth+1)
+                    } else {
+                        require(results.size < SnapshotArchive.MAX_FILES) { "Folder file limit exceeded" }
+                        results.add(SourceFile(DocumentsContract.buildDocumentUriUsingTree(tree,id),relative))
+                    }
+                }
+            }
+        }
+        visit(root,"",0)
+        require(results.isNotEmpty()) { "No files in selected folder" }
+        return results
+    }
+
+    private fun snapshot(confirmedFolder: Boolean = false) {
+        val tree = selectedFolder
         val uris = selected.toList()
-        require(uris.size in 1..SnapshotArchive.MAX_FILES)
+        require(tree != null || uris.size in 1..SnapshotArchive.MAX_FILES)
+        if (tree != null && !confirmedFolder) {
+            AlertDialog.Builder(this).setTitle("Back up this selected folder?")
+                .setMessage("Only the folder you selected will be read, including its subfolders. Limits: 32 files, 7 MiB total and 8 levels of folders. This is a one-time backup, not a background task.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Create snapshot") { _,_ ->
+                    try { snapshot(true) } catch (_: Exception) { status.text = "Check the credentials and folder selection." }
+                }.show()
+            return
+        }
         val c = connection(); val k = Vault.key(key.text.toString().trim())
         task({
             val entries = mutableListOf<SnapshotArchive.Entry>()
             try {
                 var remaining = SnapshotArchive.MAX_TOTAL
-                for (uri in uris) {
-                    val name = displayName(uri)
-                    val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { readBounded(it,remaining) }
+                val sources = if(tree == null) uris.map { SourceFile(it,displayName(it)) } else folderFiles(tree)
+                for (source in sources) {
+                    val bytes = requireNotNull(contentResolver.openInputStream(source.uri)).use { readBounded(it,remaining) }
                     remaining -= bytes.size
-                    entries.add(SnapshotArchive.Entry(name,bytes))
+                    entries.add(SnapshotArchive.Entry(source.path,bytes))
                 }
                 val archive = SnapshotArchive.create(entries)
                 try {
@@ -215,7 +268,7 @@ class MainActivity : Activity() {
             pending = opened; status.text = "Verified. Choose where to save the restored file."
             try {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE); type = "application/octet-stream"; putExtra(Intent.EXTRA_TITLE,opened.name)
+                    addCategory(Intent.CATEGORY_OPENABLE); type = if(opened.name.endsWith(".zip",ignoreCase=true)) "application/zip" else "application/octet-stream"; putExtra(Intent.EXTRA_TITLE,opened.name)
                 }, 11)
             } catch (_: Exception) { opened.data.fill(0); pending=null; status.text = "No save destination available." }
         }, { it.data.fill(0) })
@@ -237,6 +290,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode == 10) {
+            selectedFolder = null
             val clip = data?.clipData
             selected = if (resultCode != RESULT_OK) emptyList()
                 else if (clip != null && clip.itemCount <= SnapshotArchive.MAX_FILES)
@@ -245,6 +299,11 @@ class MainActivity : Activity() {
                 else listOfNotNull(data?.data)
             selection.text = if (selected.isEmpty()) "No files selected (limit 32)"
                 else selected.size.toString() + " file(s) selected; not yet uploaded"
+        }
+        if(requestCode == 12) {
+            selected = emptyList()
+            selectedFolder = if(resultCode == RESULT_OK) data?.data?.takeIf { DocumentsContract.isTreeUri(it) } else null
+            selection.text = if(selectedFolder == null) "No folder selected" else "Folder selected; not yet read or uploaded"
         }
         if(requestCode == 11) {
             val opened = pending ?: return; pending = null
