@@ -13,11 +13,12 @@ import org.json.JSONObject
 
 /** Explicit opt-in local storage. Never shared with the backup server. */
 class LocalSettings(context: Context) {
-    data class Values(val device: String, val token: String, val recovery: String) {
+    data class Values(val device: String, val token: String, val recovery: String, val endpoint: String = Endpoint.LOCAL) {
         init {
             require(device.matches(Regex("[a-f0-9]{32}")))
             require(token.matches(Regex("[A-Za-z0-9_-]{43}")))
             Vault.key(recovery).fill(0)
+            require(Endpoint.normalize(endpoint,true)==endpoint)
         }
     }
     private val prefs = context.getSharedPreferences("zt_local_settings_v1", Context.MODE_PRIVATE)
@@ -40,7 +41,7 @@ class LocalSettings(context: Context) {
     }
     fun save(values: Values) {
         val plain = JSONObject().put("device",values.device).put("token",values.token)
-            .put("recovery",values.recovery).toString().toByteArray(Charsets.UTF_8)
+            .put("recovery",values.recovery).put("endpoint",values.endpoint).toString().toByteArray(Charsets.UTF_8)
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE,key(true))
@@ -62,7 +63,7 @@ class LocalSettings(context: Context) {
         val plain = cipher.doFinal(bytes,12,bytes.size-12)
         try {
             val obj = JSONObject(plain.toString(Charsets.UTF_8))
-            return Values(obj.getString("device"),obj.getString("token"),obj.getString("recovery"))
+            return Values(obj.getString("device"),obj.getString("token"),obj.getString("recovery"),obj.optString("endpoint",Endpoint.LOCAL))
         } finally { plain.fill(0) }
     }
     fun clear() {
