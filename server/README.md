@@ -21,3 +21,9 @@ From the extracted server folder on Windows, open the PowerShell script `admin.p
 ## Offline release metadata
 
 `npm run release -- sign PLATFORM ARTIFACT MANIFEST PRIVATE_KEY_PEM VERSION COMMIT` creates an Ed25519-signed manifest for a local artifact; `npm run release -- verify PLATFORM ARTIFACT MANIFEST TRUSTED_PUBLIC_KEY_PEM` verifies platform, signature, SHA-256 and size. PLATFORM is android or windows. Use separately protected keys and a public key obtained through a trusted channel, not downloaded alongside an untrusted artifact. Keep private keys out of the repository and CI logs. This does not sign the APK, install updates, enforce version monotonicity or establish a production trust root. CI continues to distribute unsigned-metadata development artifacts only.
+
+## Local HTTPS and scratch maintenance
+
+The CLI accepts ZT_TLS_CERT_FILE and ZT_TLS_KEY_FILE together to create a TLS 1.2+ listener; the listener remains bound to 127.0.0.1:8787. Use a certificate and hostname trusted by the Android client; never disable certificate validation. Without these settings the existing local USB-only HTTP test listener is unchanged. Production exposure, gateway identity provisioning, certificate renewal and independent review remain pending. Device enrolment still uses the existing offline operator CLI and explicit client confirmation.
+
+Stop the server, then run `npm run cleanup:scratch` for a dry run of uncommitted scratch files older than 24 hours. After reviewing, `npm run cleanup:scratch -- --apply` removes only those temporary files under the operator lock. It never deletes committed objects or trash. Committed but unreferenced ciphertext chunks require authenticated reference tracking and a separate reviewed cleanup design. Do not use disk age as proof of abandonment.
