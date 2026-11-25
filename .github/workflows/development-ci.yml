@@ -46,8 +46,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Install Android SDK platform
-        run: sdkmanager "platforms;android-35"
+      - name: Set up Android SDK and build tools
+        uses: android-actions/setup-android@v4.0.3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
+      - name: Verify Android SDK
+        run: sdkmanager --version
       - name: Test Android encryption core
         working-directory: client
         run: gradle --no-daemon :app:testDebugUnitTest
