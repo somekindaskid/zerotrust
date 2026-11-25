@@ -11,7 +11,9 @@
     "device:add": "node --experimental-strip-types cli.ts add",
     "device:revoke": "node --experimental-strip-types cli.ts revoke",
     "stats": "node --experimental-strip-types cli.ts stats",
-    "test": "node --experimental-strip-types --test test.ts",
-    "device:rotate": "node --experimental-strip-types cli.ts rotate"
+    "test": "node --experimental-strip-types --test test.ts storage-report.test.ts release-manifest.test.ts",
+    "device:rotate": "node --experimental-strip-types cli.ts rotate",
+    "report": "node --experimental-strip-types storage-report.ts",
+    "release": "node --experimental-strip-types release-manifest.ts"
   }
 }
