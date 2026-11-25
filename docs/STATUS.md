@@ -24,3 +24,9 @@ Added device-scoped recoverable trash, quota accounting for trash, Android trash
 ### Local credential storage and build gate
 
 Implemented explicit opt-in Android Keystore-backed credential save/load/clear and added Gradle JVM encryption test integration to CI. The branch adds JUnit 4.13.2 (EPL-1.0); dependency verification/locking still needs review. No new production endpoint, automatic backups or unattended collection. The JVM test is configured but not yet executed in this turn; device Keystore behavior, full APK, Windows tests and Loof upload are unverified. Loof API documentation could not be independently retrieved; verify provider endpoint and authentication before relying on uploads.
+
+## Manual snapshot milestone
+
+The previous development build (CI run #6) passed Android compilation, Android JVM tests, Windows server integration tests and packaging. The owner subsequently confirmed both Loof uploads. Snapshot changes are new and not yet verified by CI.
+
+Added explicit multi-file and folder selection, confirmation before folder traversal, bounded one-archive snapshots, versioned authenticated snapshot envelopes, snapshot ID listing, verified ZIP restore, and server/JVM test cases for snapshot handling, tampering and limits. No new third-party runtime dependencies. Folder hierarchy is recorded as relative paths in the encrypted manifest; archive output is flattened to safe unique names. The server can see the snapshot format marker and opaque ID, not the names or contents. No unattended collection, automatic scheduling, production network exposure or remote disclosure. Incremental/resumable uploads, rollback-resistant history and device UI tests remain pending.
