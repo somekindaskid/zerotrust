@@ -151,7 +151,7 @@ class MainActivity : Activity() {
         homeQueue=infoCard("Backup queue",if(queue().exists()) "Pending backup" else "No pending backup")
         button("Back up files",true) { showPage(1) }
         button("Restore backup") { showPage(2) }
-        button("Set up / connect server") { showPage(3) }
+        button("Set up / connect server") { startSetup() }
         button("Resume backup") { showPage(1); resumeQueued() }
         // Build Settings first, then move its page and tab to the end.
         page("Settings")
@@ -285,15 +285,112 @@ class MainActivity : Activity() {
         navTitles.removeAt(1); navTitles.add("Settings")
         for(i in 0 until tabs.childCount) tabs.getChildAt(i).setOnClickListener { showPage(i) }
         showPage(0)
-        if(!getPreferences(MODE_PRIVATE).getBoolean("welcome_seen",false)) {
-            AlertDialog.Builder(this).setTitle("Welcome to zerotrust")
-                .setMessage("Back up selected files to your own server. Your recovery key stays on your device. Start by connecting your server, verifying access, and creating or entering your recovery key. Keep a separate copy of that key. Development build: use test files only.")
-                .setNegativeButton("Later",null)
-                .setPositiveButton("Get started") { _,_ ->
-                    getPreferences(MODE_PRIVATE).edit().putBoolean("welcome_seen",true).apply()
-                    showPage(3)
-                }.show()
+        if(!getPreferences(MODE_PRIVATE).getBoolean("setup_complete",false)) startSetup()
+    }
+
+    private fun setupInput(hintText:String,secret:Boolean=false)=EditText(this).apply {
+        hint=hintText; setSingleLine(true); setSaveEnabled(false)
+        inputType=InputType.TYPE_CLASS_TEXT or if(secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+    }
+    private fun setupPanel()=LinearLayout(this).apply {
+        orientation=LinearLayout.VERTICAL
+        setPadding(dp(24),dp(8),dp(24),dp(8))
+    }
+    private fun startSetup() {
+        if(busy || pending!=null || pendingStream!=null) return
+        AlertDialog.Builder(this).setTitle("Welcome to zerotrust")
+            .setMessage("Private, owner-selected backups. Connect your own test server, verify device access and prepare your recovery key. Development build: use synthetic files only.")
+            .setNegativeButton("Later",null)
+            .setPositiveButton("Get started") { _,_ -> setupServer() }.show()
+    }
+    private fun setupServer() {
+        val panel=setupPanel()
+        val origin=setupInput("Server URL").apply { setText(endpoint); inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
+        val id=setupInput("Device ID")
+        val access=setupInput("Access token",true)
+        panel.addView(origin); panel.addView(id); panel.addView(access)
+        val dialog=AlertDialog.Builder(this).setTitle("1 of 3 · Connect your server")
+            .setMessage("Confirm the exact origin of your own trusted test server. Enter the device credentials issued by its local administrator.")
+            .setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Verify",null).create()
+        dialog.setOnShowListener {
+            val verify=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            verify.setOnClickListener {
+                val next=runCatching {
+                    val e=Endpoint.normalize(origin.text.toString(),allowLocal())
+                    val d=id.text.toString().trim(); val t=access.text.toString().trim()
+                    require(d.matches(Regex("[a-f0-9]{32}")) && t.matches(Regex("[A-Za-z0-9_-]{43}")))
+                    Connection(d,t,e)
+                }.getOrNull()
+                if(next==null) { origin.error="Check URL and credential format"; return@setOnClickListener }
+                verify.isEnabled=false
+                dialog.setCancelable(false)
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=false
+                worker.execute {
+                    val verified=runCatching { request(next,"GET"); Unit }.isSuccess
+                    runOnUiThread {
+                        if(isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                        if(verified) {
+                            access.text.clear(); dialog.dismiss(); setupRecovery(next)
+                        } else {
+                            access.error="Could not verify access. Check server, TLS and credentials."
+                            verify.isEnabled=true; dialog.setCancelable(true)
+                            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=true
+                        }
+                    }
+                }
+            }
         }
+        dialog.show()
+    }
+    private fun setupRecovery(connection:Connection) {
+        val panel=setupPanel()
+        val recovery=setupInput("Recovery key",true)
+        val generate=Button(this).apply {
+            text="Generate a new key"; setAllCaps(false)
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setTitle("Generate a new key?")
+                    .setMessage("A new key cannot restore existing backups. Use your existing key if recovering older data.")
+                    .setNegativeButton("Cancel",null)
+                    .setPositiveButton("Generate") { _,_ -> recovery.setText(Vault.newKey()) }.show()
+            }
+        }
+        val reveal=CheckBox(this).apply {
+            text="Show recovery key"
+            setOnCheckedChangeListener { _,checked ->
+                recovery.inputType=InputType.TYPE_CLASS_TEXT or if(checked) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+        }
+        val kept=CheckBox(this).apply { text="I have kept an independent copy of my key" }
+        panel.addView(recovery); panel.addView(generate); panel.addView(reveal); panel.addView(kept)
+        val dialog=AlertDialog.Builder(this).setTitle("2 of 3 · Recovery key")
+            .setMessage("Enter your existing key or generate a new one. The server cannot recover it for you.")
+            .setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Continue",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value=recovery.text.toString().trim()
+                val valid=runCatching { Vault.key(value).fill(0) }.isSuccess
+                if(!valid || !kept.isChecked) { recovery.error="Enter a valid key and confirm your separate copy"; return@setOnClickListener }
+                recovery.text.clear(); dialog.dismiss(); setupFinish(connection,value)
+            }
+        }
+        dialog.show()
+    }
+    private fun setupFinish(c:Connection,recovery:String) {
+        val save=CheckBox(this).apply { text="Save credentials on this phone (optional)"; isChecked=false; setPadding(dp(24),0,dp(24),0) }
+        AlertDialog.Builder(this).setTitle("3 of 3 · Ready to back up")
+            .setMessage("Server access verified. Recovery key format checked; existing backups still require a successful restore to confirm the key. Saving locally uses Android Keystore.")
+            .setView(save).setNegativeButton("Cancel",null)
+            .setPositiveButton("Finish") { _,_ ->
+                endpoint=c.endpoint; serverLabel.text="Server: $endpoint"
+                device.setText(c.device); token.setText(c.token); key.setText(recovery)
+                objectId.text.clear(); historyPanel.removeAllViews()
+                homeServer.text="Device access verified during setup"
+                homeLast.text="No backup created in this session"
+                getPreferences(MODE_PRIVATE).edit().putBoolean("setup_complete",true).apply()
+                showPage(0); status.text="Setup complete"
+                if(save.isChecked) task({ LocalSettings(this).save(LocalSettings.Values(c.device,c.token,recovery,c.endpoint)) },{ status.text="Setup complete · credentials saved" })
+            }.show()
     }
 
     private fun requestReminder(days: Int) {
