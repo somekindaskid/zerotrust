@@ -51,9 +51,11 @@ object ChunkedSnapshot {
     private class Sink(private val send: (ByteArray) -> Part) : OutputStream() {
         private val buffer = ByteArray(CHUNK_BYTES)
         private var used = 0
+        private var failed = false
         val parts = mutableListOf<Part>()
-        override fun write(b: Int) { buffer[used++] = b.toByte(); if(used == buffer.size) emit() }
+        override fun write(b: Int) { check(!failed); buffer[used++] = b.toByte(); if(used == buffer.size) emit() }
         override fun write(b: ByteArray, off: Int, len: Int) {
+            check(!failed)
             require(off >= 0 && len >= 0 && off <= b.size - len)
             var start = off; var remaining = len
             while(remaining > 0) {
@@ -63,13 +65,15 @@ object ChunkedSnapshot {
             }
         }
         private fun emit() {
+            check(!failed)
+            if(Thread.currentThread().isInterrupted) throw InterruptedException()
             require(parts.size < MAX_CHUNKS) { "Snapshot chunk limit" }
             val bytes = buffer.copyOf(used)
             try {
                 val part = send(bytes)
                 require(part.bytes == bytes.size)
                 parts.add(part)
-            } finally { bytes.fill(0); buffer.fill(0); used = 0 }
+            } catch(e: Exception) { failed = true; throw e } finally { bytes.fill(0); buffer.fill(0); used = 0 }
         }
         fun finish() { if(used > 0) emit() }
         fun clear() { buffer.fill(0); used = 0 }
@@ -103,6 +107,7 @@ object ChunkedSnapshot {
                     zip.putNextEntry(ZipEntry(name).apply { time = now.toEpochMilli() })
                     source.open().use { input ->
                         while(true) {
+                            if(Thread.currentThread().isInterrupted) throw InterruptedException()
                             val n = input.read(buf)
                             if(n < 0) break
                             require(n > 0)
@@ -135,6 +140,7 @@ object ChunkedSnapshot {
                 progress: (Int,Long)->Unit = { _,_ -> }) {
         var total = 0L
         m.parts.forEachIndexed { index, part ->
+            if(Thread.currentThread().isInterrupted) throw InterruptedException()
             val blob = get(part.id)
             val opened = try {
                 require(Vault.kind(blob) == "ZT03")
