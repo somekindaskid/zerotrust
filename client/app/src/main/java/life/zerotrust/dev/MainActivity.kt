@@ -5,6 +5,10 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
 import android.text.InputType
@@ -21,6 +25,29 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var rootLayout: LinearLayout
+    private lateinit var pages: FrameLayout
+    private lateinit var tabs: LinearLayout
+    private lateinit var serverLabel: TextView
+    private lateinit var reminderLabel: TextView
+    private var reminderDays = 1
+    private var endpoint = Endpoint.LOCAL
+    private fun allowLocal() = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun page(title: String) {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18),dp(12),dp(18),dp(22))
+        }
+        val scroll = ScrollView(this).apply { addView(panel); visibility = if(pages.childCount==0) android.view.View.VISIBLE else android.view.View.GONE }
+        pages.addView(scroll,FrameLayout.LayoutParams(-1,-1))
+        tabs.addView(Button(this).apply {
+            text=title; textSize=12f; isAllCaps=false
+            setOnClickListener {
+                for(i in 0 until pages.childCount) pages.getChildAt(i).visibility=android.view.View.GONE
+                scroll.visibility=android.view.View.VISIBLE
+            }
+        },LinearLayout.LayoutParams(0,-2,1f))
+        rootLayout=panel
+    }
     private lateinit var device: EditText
     private lateinit var token: EditText
     private lateinit var key: EditText
@@ -38,15 +65,30 @@ class MainActivity : Activity() {
     @Volatile private var pauseRequested = false
     private var uploading = false
     private fun queue() = UploadQueue(java.io.File(noBackupFilesDir,"upload-queue"))
-    private data class Connection(val device: String, val token: String)
+    private data class Connection(val device: String, val token: String, val endpoint: String)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        rootLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
-        setContentView(ScrollView(this).apply { addView(rootLayout) })
-        label("zerotrust / development").textSize = 26f
-        label("Synthetic test files only. Local USB connection to the owner's Windows server. No automatic collection.")
+        val shell=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(15,17,20)) }
+        setContentView(shell)
+        shell.addView(TextView(this).apply {
+            text="zerotrust"; textSize=28f; setTextColor(Color.WHITE); setPadding(dp(18),dp(12),dp(18),dp(4))
+        })
+        status=TextView(this).apply {
+            text=if(queue().exists()) "Pending encrypted queue found. Resume or discard it." else "Development build • synthetic data only"
+            setTextColor(Color.rgb(190,205,214)); setPadding(dp(18),dp(4),dp(18),dp(10))
+        }
+        shell.addView(status)
+        tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+        shell.addView(tabs)
+        pages=FrameLayout(this)
+        shell.addView(pages,LinearLayout.LayoutParams(-1,0,1f))
+        page("Connect")
+        label("Server and recovery credentials").textSize=22f
+        serverLabel=label("Server: $endpoint")
+        button("Confirm server endpoint") { chooseEndpoint() }
+        label("Use a trusted HTTPS server, or the local USB-only debug endpoint. Never ignore certificate errors.")
         device = field("Device ID")
         token = field("Access token",true)
         key = field("Recovery key (never sent to server)",true)
@@ -64,7 +106,7 @@ class MainActivity : Activity() {
             rootLayout.addView(this)
         }
         button("Save credentials on this phone") {
-            val values = LocalSettings.Values(device.text.toString().trim(),token.text.toString().trim(),key.text.toString().trim())
+            val values = LocalSettings.Values(device.text.toString().trim(),token.text.toString().trim(),key.text.toString().trim(),Endpoint.normalize(endpoint,allowLocal()))
             AlertDialog.Builder(this).setTitle("Save locally?")
                 .setMessage("Only save on your own trusted test device. The app protects these values using Android Keystore. Keep an independent copy of the recovery key; uninstalling or resetting the phone can destroy the local copy.")
                 .setNegativeButton("Cancel",null)
@@ -74,6 +116,7 @@ class MainActivity : Activity() {
         }
         button("Load saved credentials") {
             task({ LocalSettings(this).load() }, { values ->
+                endpoint=values.endpoint; serverLabel.text="Server: $endpoint"
                 device.setText(values.device); token.setText(values.token); key.setText(values.recovery)
                 status.text = "Local credentials loaded"
             })
@@ -89,6 +132,12 @@ class MainActivity : Activity() {
                     })
                 }.show()
         }
+        button("Verify server and device access") {
+            val c=connection()
+            task({ request(c,"GET"); Unit },{ status.text="Server and device access verified" })
+        }
+        page("Backup")
+        label("Backup workspace").textSize=22f
         selection = label("No file selected")
         button("Choose files") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -120,6 +169,8 @@ class MainActivity : Activity() {
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Discard") { _,_ -> task({ queue().discard() }, { status.text = "Local queue discarded" }) }.show()
         }
+        page("Restore")
+        label("Encrypted snapshot history").textSize=22f
         button("Browse snapshot history") { listObjects(snapshots=true) }
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
@@ -127,10 +178,56 @@ class MainActivity : Activity() {
         button("Move selected object to trash") { deleteObject() }
         button("List trash") { listObjects(true) }
         button("Recover selected object from trash") { recoverObject() }
-        status = label(if(queue().exists()) "Pending encrypted queue found. Resume or discard it." else "Ready. Credentials stay in memory unless you explicitly save them.")
+        page("Settings")
+        label("Backup reminders").textSize=22f
+        reminderLabel=label(if(BackupReminder.enabled(this)) "Reminders enabled" else "Reminders off")
+        label("Reminders only. Android never reads files or sends backups on a reminder.")
+        button("Daily reminder") { requestReminder(1) }
+        button("Weekly reminder") { requestReminder(7) }
+        button("Turn reminders off") {
+            BackupReminder.disable(this); reminderLabel.text="Reminders off"
+        }
+        label("Security and recovery").textSize=22f
+        label("Keep your recovery key separately. A development build is not approved for sensitive files.")
+        label("Update installation is not enabled until persistent signing and a trusted update channel are configured.")
     }
 
-    private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,12,0,12); rootLayout.addView(this) }
+    private fun requestReminder(days: Int) {
+        AlertDialog.Builder(this).setTitle("Enable backup reminders?")
+            .setMessage("Only a notification will be scheduled. You must open zerotrust and choose or resume a backup yourself.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Enable") { _,_ ->
+                reminderDays=days
+                if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),21)
+                else enableReminder()
+            }.show()
+    }
+    private fun enableReminder() {
+        val ok=BackupReminder.enable(this,reminderDays)
+        reminderLabel.text=if(ok) "Reminder enabled • every $reminderDays day(s)" else "Could not schedule reminder"
+    }
+    override fun onRequestPermissionsResult(requestCode: Int,permissions: Array<out String>,grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode==21 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) enableReminder()
+    }
+    private fun chooseEndpoint() {
+        val input=EditText(this).apply { setSingleLine(true); setText(endpoint); inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
+        AlertDialog.Builder(this).setTitle("Confirm your own server")
+            .setMessage("Use the exact HTTPS origin provided by your trusted server operator. Changing it clears entered credentials. No certificate exceptions are allowed.")
+            .setView(input).setNegativeButton("Cancel",null)
+            .setPositiveButton("Confirm") { _,_ ->
+                try {
+                    val next=Endpoint.normalize(input.text.toString(),allowLocal())
+                    if(next!=endpoint) {
+                        endpoint=next; device.text.clear(); token.text.clear(); key.text.clear()
+                    }
+                    serverLabel.text="Server: $endpoint"
+                    status.text="Server origin selected. Enter its credentials and verify access."
+                } catch(_: Exception) { status.text="Invalid endpoint. Use a verified HTTPS origin." }
+            }.show()
+    }
+    private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,dp(8),0,dp(8)); rootLayout.addView(this) }
     private fun field(hintText: String, secret: Boolean = false) = EditText(this).apply {
         hint = hintText; setSingleLine(true); setSaveEnabled(false)
         inputType = InputType.TYPE_CLASS_TEXT or if(secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -139,7 +236,7 @@ class MainActivity : Activity() {
     }
     private fun button(title: String, action: () -> Unit) {
         rootLayout.addView(Button(this).apply {
-            text = title; setOnClickListener {
+            text = title; isAllCaps=false; setOnClickListener {
                 if (busy || pending != null || pendingStream != null) status.text = "Finish the current action first"
                 else try { action() } catch (_: Exception) { status.text = "Check the required inputs and try again." }
             }
@@ -148,7 +245,7 @@ class MainActivity : Activity() {
     private fun connection(): Connection {
         val d = device.text.toString().trim(); val t = token.text.toString().trim()
         require(d.matches(Regex("[a-f0-9]{32}")) && t.matches(Regex("[A-Za-z0-9_-]{43}")))
-        return Connection(d,t)
+        return Connection(d,t,Endpoint.normalize(endpoint,allowLocal()))
     }
     private fun selectedId(): String = objectId.text.toString().trim().also { require(it.matches(Regex("[a-f0-9]{32}"))) }
     private fun readBounded(stream: InputStream, max: Int): ByteArray {
@@ -161,7 +258,7 @@ class MainActivity : Activity() {
     }
     private fun request(c: Connection, method: String, id: String? = null, payload: ByteArray? = null, trash: Boolean = false, snapshots: Boolean = false): ByteArray {
         val suffix = if(id == null) "" else "/" + id
-        val conn = URL("http://127.0.0.1:8787/v1/devices/" + c.device + (if (snapshots) "/snapshots" else if (trash) "/trash" else "/objects") + suffix).openConnection() as HttpURLConnection
+        val conn = URL(c.endpoint + "/v1/devices/" + c.device + (if (snapshots) "/snapshots" else if (trash) "/trash" else "/objects") + suffix).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method; conn.instanceFollowRedirects = false
             conn.connectTimeout = 10000; conn.readTimeout = 30000
@@ -289,9 +386,9 @@ class MainActivity : Activity() {
                     } finally { blob.fill(0) }
                 }
                 val fetch: ((String)->ByteArray)? = if(baseline == null) null else { id -> retry { request(c,"GET",id) } }
-                q.prepare(c.device,k,input,baseline,fetch) { chunks, bytes -> progress("Preparing encrypted queue",chunks,bytes) }
+                q.prepare(c.device,k,input,baseline,fetch,c.endpoint) { chunks, bytes -> progress("Preparing encrypted queue",chunks,bytes) }
                 q.resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
-                    { chunks, bytes -> progress("Uploading",chunks,bytes) }, { pauseRequested }, { id, bytes -> remoteMatches(c,id,bytes) })
+                    { chunks, bytes -> progress("Uploading",chunks,bytes) }, { pauseRequested }, { id, bytes -> remoteMatches(c,id,bytes) },c.endpoint)
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Encrypted streaming snapshot saved. Choose restore to save its ZIP archive." })
     }
@@ -308,7 +405,7 @@ class MainActivity : Activity() {
         task({
             try {
                 queue().resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
-                    { chunks, bytes -> progress("Resuming",chunks,bytes) },{ pauseRequested },{ id, bytes -> remoteMatches(c,id,bytes) })
+                    { chunks, bytes -> progress("Resuming",chunks,bytes) },{ pauseRequested },{ id, bytes -> remoteMatches(c,id,bytes) },c.endpoint)
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Queued snapshot uploaded" })
     }
