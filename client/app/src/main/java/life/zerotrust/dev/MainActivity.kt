@@ -25,7 +25,7 @@ class MainActivity : Activity() {
     private lateinit var objectId: EditText
     private lateinit var status: TextView
     private lateinit var selection: TextView
-    private var selected: Uri? = null
+    private var selected: List<Uri> = emptyList()
     private var pending: Vault.Opened? = null
     private var busy = false
     private data class Connection(val device: String, val token: String)
@@ -80,12 +80,14 @@ class MainActivity : Activity() {
                 }.show()
         }
         selection = label("No file selected")
-        button("Choose a file") {
+        button("Choose files") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }, 10)
         }
-        button("Encrypt and back up selected file") { backup() }
+        button("Encrypt selected file") { backup() }
+        button("Create encrypted snapshot of selection") { snapshot() }
+        button("Browse snapshot history") { listObjects(snapshots=true) }
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
@@ -124,9 +126,9 @@ class MainActivity : Activity() {
         }
         return out.toByteArray()
     }
-    private fun request(c: Connection, method: String, id: String? = null, payload: ByteArray? = null, trash: Boolean = false): ByteArray {
+    private fun request(c: Connection, method: String, id: String? = null, payload: ByteArray? = null, trash: Boolean = false, snapshots: Boolean = false): ByteArray {
         val suffix = if(id == null) "" else "/" + id
-        val conn = URL("http://127.0.0.1:8787/v1/devices/" + c.device + (if (trash) "/trash" else "/objects") + suffix).openConnection() as HttpURLConnection
+        val conn = URL("http://127.0.0.1:8787/v1/devices/" + c.device + (if (snapshots) "/snapshots" else if (trash) "/trash" else "/objects") + suffix).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method; conn.instanceFollowRedirects = false
             conn.connectTimeout = 10000; conn.readTimeout = 30000
@@ -157,7 +159,8 @@ class MainActivity : Activity() {
         } ?: "backup-file"
     }
     private fun backup() {
-        val uri = requireNotNull(selected); val c = connection()
+        require(selected.size == 1) { "Select one file or use snapshot" }
+        val uri = selected.single(); val c = connection()
         val k = Vault.key(key.text.toString().trim())
         task({
             try {
@@ -168,15 +171,39 @@ class MainActivity : Activity() {
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Encrypted backup saved. Object: " + id })
     }
-    private fun listObjects(trash: Boolean = false) {
+    private fun snapshot() {
+        val uris = selected.toList()
+        require(uris.size in 1..SnapshotArchive.MAX_FILES)
+        val c = connection(); val k = Vault.key(key.text.toString().trim())
+        task({
+            val entries = mutableListOf<SnapshotArchive.Entry>()
+            try {
+                var remaining = SnapshotArchive.MAX_TOTAL
+                for (uri in uris) {
+                    val name = displayName(uri)
+                    val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { readBounded(it,remaining) }
+                    remaining -= bytes.size
+                    entries.add(SnapshotArchive.Entry(name,bytes))
+                }
+                val archive = SnapshotArchive.create(entries)
+                try {
+                    val id = Vault.newId()
+                    request(c,"PUT",id,Vault.sealSnapshot(k,id,archive.name,archive.data))
+                    id
+                } finally { archive.data.fill(0) }
+            } finally { entries.forEach { it.data.fill(0) }; k.fill(0) }
+        }, { id -> objectId.setText(id); status.text = "Encrypted snapshot saved. Choose restore to save its ZIP archive." })
+    }
+
+    private fun listObjects(trash: Boolean = false, snapshots: Boolean = false) {
         val c = connection()
         task({
-            val arr = JSONObject(request(c,"GET",trash=trash).toString(Charsets.UTF_8)).getJSONArray("objects")
+            val arr = JSONObject(request(c,"GET",trash=trash,snapshots=snapshots).toString(Charsets.UTF_8)).getJSONArray("objects")
             require(arr.length() <= 10000)
             (0 until arr.length()).map { arr.getString(it) }.filter { it.matches(Regex("[a-f0-9]{32}")) }
         }, { ids ->
-            status.text = ids.size.toString() + if (trash) " objects in trash" else " encrypted objects"
-            if(ids.isNotEmpty()) AlertDialog.Builder(this).setTitle(if (trash) "Choose deleted object" else "Choose object")
+            status.text = ids.size.toString() + if (snapshots) " encrypted snapshots" else if (trash) " objects in trash" else " encrypted objects"
+            if(ids.isNotEmpty()) AlertDialog.Builder(this).setTitle(if (snapshots) "Choose snapshot to restore" else if (trash) "Choose deleted object" else "Choose object")
                 .setItems(ids.toTypedArray()) { _, which -> objectId.setText(ids[which]) }.show()
         })
     }
@@ -209,9 +236,15 @@ class MainActivity : Activity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode == 10 && resultCode == RESULT_OK) {
-            selected = data?.data
-            selection.text = if(selected != null) "File selected (not yet uploaded)" else "No file selected"
+        if(requestCode == 10) {
+            val clip = data?.clipData
+            selected = if (resultCode != RESULT_OK) emptyList()
+                else if (clip != null && clip.itemCount <= SnapshotArchive.MAX_FILES)
+                    (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
+                else if (clip != null) emptyList()
+                else listOfNotNull(data?.data)
+            selection.text = if (selected.isEmpty()) "No files selected (limit 32)"
+                else selected.size.toString() + " file(s) selected; not yet uploaded"
         }
         if(requestCode == 11) {
             val opened = pending ?: return; pending = null
