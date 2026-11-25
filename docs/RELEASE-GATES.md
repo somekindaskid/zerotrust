@@ -14,3 +14,15 @@ Development builds only; no sensitive data. Passing CI is necessary, not a produ
 | Operations | Dependency locking and provenance, scoped CI credentials, incident/restore drills, documentation of remaining risks. |
 
 Until these gates pass, keep the server loopback-only, use synthetic data, and do not promote development artifacts to a production release.
+
+## Evidence checklist for next-gates milestone
+
+- Synthetic incremental test: unchanged source yields reused authenticated chunks; corrupt baseline must reject.
+- Synthetic scratch cleanup test: dry run, exact temporary-name filter, age gate and preservation of committed/trash objects.
+- Device test: enrol with valid TLS endpoint, reject wrong certificate/hostname and invalid token, verify endpoint change clears credentials, verify origin-bound queue rejection.
+- Device test: choose synthetic files, prepare/pause, restart, resume, compare restored ZIP bytes, repeat unchanged with incremental mode, then change a source and restore both versions.
+- Device test: enable/disable reminders, confirm notifications never read files, and check behavior after reboot.
+- Release test: provision an owner-managed development keystore, build two increasing versions, confirm identical certificate fingerprints, verify package continuity and system installer behavior. Do not use production or real backup data.
+- Independent review: assess key/nonce lifecycle, rollback protection, encrypted-reference garbage collection, transport enrolment, Android lifecycle, release trust and restore atomicity. This evidence must come from real device testing and an independent reviewer; CI alone is insufficient.
+
+Current milestone does not close these gates.
