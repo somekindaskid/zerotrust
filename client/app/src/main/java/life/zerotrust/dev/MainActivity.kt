@@ -12,6 +12,7 @@ import android.view.WindowManager
 import android.widget.*
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -30,6 +31,9 @@ class MainActivity : Activity() {
     private var selectedFolder: Uri? = null
     private data class SourceFile(val uri: Uri, val path: String)
     private var pending: Vault.Opened? = null
+    private data class PendingStream(val manifest: ChunkedSnapshot.Manifest, val connection: Connection, val key: ByteArray)
+    private data class RestorePlan(val opened: Vault.Opened?, val stream: PendingStream?)
+    private var pendingStream: PendingStream? = null
     private var busy = false
     private data class Connection(val device: String, val token: String)
 
@@ -118,7 +122,7 @@ class MainActivity : Activity() {
     private fun button(title: String, action: () -> Unit) {
         rootLayout.addView(Button(this).apply {
             text = title; setOnClickListener {
-                if (busy || pending != null) status.text = "Finish the current action first"
+                if (busy || pending != null || pendingStream != null) status.text = "Finish the current action first"
                 else try { action() } catch (_: Exception) { status.text = "Check the required inputs and try again." }
             }
         })
@@ -149,9 +153,26 @@ class MainActivity : Activity() {
                 conn.setFixedLengthStreamingMode(payload.size); conn.outputStream.use { it.write(payload) }
             }
             val code = conn.responseCode
+            if(code in 500..599 && code != 507) throw IOException("Temporary server error")
             require(code in 200..299) { "Request rejected" }
             return conn.inputStream.use { readBounded(it,Vault.MAX_FILE+8192) }
         } finally { conn.disconnect() }
+    }
+    private fun <T> retry(action: () -> T): T {
+        var failure: IOException? = null
+        repeat(3) { attempt ->
+            if(Thread.currentThread().isInterrupted) throw InterruptedException()
+            try { return action() } catch(e: IOException) {
+                failure = e
+                if(attempt < 2) Thread.sleep(1000L * (attempt+1))
+            }
+        }
+        throw requireNotNull(failure)
+    }
+    private fun progress(prefix: String, chunks: Int, bytes: Long) {
+        runOnUiThread {
+            if(!isDestroyed && !isFinishing) status.text = "$prefix: $chunks chunks, ${bytes / (1024*1024)} MiB"
+        }
     }
     private fun <T> task(job: () -> T, done: (T) -> Unit, discard: (T) -> Unit = {}) {
         busy = true; status.text = "Working…"
@@ -160,7 +181,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 busy = false
                 if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
-                result.onSuccess(done).onFailure { status.text = "Operation failed. Check connection, credentials, key and file size." }
+                result.onSuccess(done).onFailure { status.text = "Operation failed. Check connection, credentials, key and quota. If restoring, check for an incomplete destination file." }
             }
         }
     }
@@ -195,7 +216,7 @@ class MainActivity : Activity() {
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE)
             requireNotNull(contentResolver.query(children,columns,null,null,null)).use { cursor ->
                 while (cursor.moveToNext()) {
-                    require(++nodes <= 128) { "Folder entry limit exceeded" }
+                    require(++nodes <= 1024) { "Folder entry limit exceeded" }
                     val id = cursor.getString(0); val name = cursor.getString(1) ?: "file"
                     require(name.isNotBlank() && name.toByteArray(Charsets.UTF_8).size <= 4096)
                     val relative = if(prefix.isEmpty()) name else "$prefix/$name"
@@ -203,7 +224,7 @@ class MainActivity : Activity() {
                     if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
                         visit(id,relative,depth+1)
                     } else {
-                        require(results.size < SnapshotArchive.MAX_FILES) { "Folder file limit exceeded" }
+                        require(results.size < ChunkedSnapshot.MAX_FILES) { "Folder file limit exceeded" }
                         results.add(SourceFile(DocumentsContract.buildDocumentUriUsingTree(tree,id),relative))
                     }
                 }
@@ -217,10 +238,10 @@ class MainActivity : Activity() {
     private fun snapshot(confirmedFolder: Boolean = false) {
         val tree = selectedFolder
         val uris = selected.toList()
-        require(tree != null || uris.size in 1..SnapshotArchive.MAX_FILES)
+        require(tree != null || uris.size in 1..ChunkedSnapshot.MAX_FILES)
         if (tree != null && !confirmedFolder) {
             AlertDialog.Builder(this).setTitle("Back up this selected folder?")
-                .setMessage("Only the folder you selected will be read, including its subfolders. Limits: 32 files, 7 MiB total and 8 levels of folders. This is a one-time backup, not a background task.")
+                .setMessage("Only the folder you selected will be read, including its subfolders. Limits: 256 files, up to 8 GiB of source data and 8 levels of folders, subject to available server quota. This is a one-time backup, not a background task.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Create snapshot") { _,_ ->
                     try { snapshot(true) } catch (_: Exception) { status.text = "Check the credentials and folder selection." }
@@ -229,23 +250,16 @@ class MainActivity : Activity() {
         }
         val c = connection(); val k = Vault.key(key.text.toString().trim())
         task({
-            val entries = mutableListOf<SnapshotArchive.Entry>()
             try {
-                var remaining = SnapshotArchive.MAX_TOTAL
                 val sources = if(tree == null) uris.map { SourceFile(it,displayName(it)) } else folderFiles(tree)
-                for (source in sources) {
-                    val bytes = requireNotNull(contentResolver.openInputStream(source.uri)).use { readBounded(it,remaining) }
-                    remaining -= bytes.size
-                    entries.add(SnapshotArchive.Entry(source.path,bytes))
+                val input = sources.map { source ->
+                    ChunkedSnapshot.Source(source.path) { requireNotNull(contentResolver.openInputStream(source.uri)) }
                 }
-                val archive = SnapshotArchive.create(entries)
-                try {
-                    val id = Vault.newId()
-                    request(c,"PUT",id,Vault.sealSnapshot(k,id,archive.name,archive.data))
-                    id
-                } finally { archive.data.fill(0) }
-            } finally { entries.forEach { it.data.fill(0) }; k.fill(0) }
-        }, { id -> objectId.setText(id); status.text = "Encrypted snapshot saved. Choose restore to save its ZIP archive." })
+                ChunkedSnapshot.backup(k,input,{ id, blob ->
+                    retry { request(c,"PUT",id,blob); Unit }
+                },{ chunks, bytes -> progress("Uploading",chunks,bytes) })
+            } finally { k.fill(0) }
+        }, { id -> objectId.setText(id); status.text = "Encrypted streaming snapshot saved. Choose restore to save its ZIP archive." })
     }
 
     private fun listObjects(trash: Boolean = false, snapshots: Boolean = false) {
@@ -263,15 +277,37 @@ class MainActivity : Activity() {
     private fun restore() {
         val id = selectedId(); val c = connection(); val k = Vault.key(key.text.toString().trim())
         task({
-            try { Vault.open(k,id,request(c,"GET",id)) } finally { k.fill(0) }
-        }, { opened ->
-            pending = opened; status.text = "Verified. Choose where to save the restored file."
+            var keep = false
+            try {
+                val blob = retry { request(c,"GET",id) }
+                val type = Vault.kind(blob)
+                require(type != "ZT03") { "Select the snapshot manifest, not a chunk" }
+                val opened = try { Vault.open(k,id,blob) } finally { blob.fill(0) }
+                if(type == "ZT04") {
+                    val manifest = try {
+                        require(opened.name == ChunkedSnapshot.MANIFEST_NAME)
+                        ChunkedSnapshot.decode(opened.data)
+                    } finally { opened.data.fill(0) }
+                    keep = true
+                    RestorePlan(null,PendingStream(manifest,c,k))
+                } else RestorePlan(opened,null)
+            } finally { if(!keep) k.fill(0) }
+        }, { plan ->
+            pending = plan.opened; pendingStream = plan.stream
+            val name = plan.opened?.name ?: requireNotNull(plan.stream).manifest.name
+            status.text = if(plan.stream != null) "Manifest verified. Each chunk will be authenticated during restore; a failed write may leave an incomplete file." else "Verified. Choose where to save the restored file."
             try {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE); type = if(opened.name.endsWith(".zip",ignoreCase=true)) "application/zip" else "application/octet-stream"; putExtra(Intent.EXTRA_TITLE,opened.name)
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = if(name.endsWith(".zip",ignoreCase=true)) "application/zip" else "application/octet-stream"
+                    putExtra(Intent.EXTRA_TITLE,name)
                 }, 11)
-            } catch (_: Exception) { opened.data.fill(0); pending=null; status.text = "No save destination available." }
-        }, { it.data.fill(0) })
+            } catch (_: Exception) { clearPending(); status.text = "No save destination available." }
+        }, { plan -> plan.opened?.data?.fill(0); plan.stream?.key?.fill(0) })
+    }
+    private fun clearPending() {
+        pending?.data?.fill(0); pending = null
+        pendingStream?.key?.fill(0); pendingStream = null
     }
     private fun deleteObject() {
         val id = selectedId(); val c = connection()
@@ -293,11 +329,11 @@ class MainActivity : Activity() {
             selectedFolder = null
             val clip = data?.clipData
             selected = if (resultCode != RESULT_OK) emptyList()
-                else if (clip != null && clip.itemCount <= SnapshotArchive.MAX_FILES)
+                else if (clip != null && clip.itemCount <= ChunkedSnapshot.MAX_FILES)
                     (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
                 else if (clip != null) emptyList()
                 else listOfNotNull(data?.data)
-            selection.text = if (selected.isEmpty()) "No files selected (limit 32)"
+            selection.text = if (selected.isEmpty()) "No files selected (limit 256)"
                 else selected.size.toString() + " file(s) selected; not yet uploaded"
         }
         if(requestCode == 12) {
@@ -306,20 +342,32 @@ class MainActivity : Activity() {
             selection.text = if(selectedFolder == null) "No folder selected" else "Folder selected; not yet read or uploaded"
         }
         if(requestCode == 11) {
-            val opened = pending ?: return; pending = null
+            val opened = pending; val stream = pendingStream
+            pending = null; pendingStream = null
+            if(opened == null && stream == null) return
             val uri = data?.data
             if(resultCode != RESULT_OK || uri == null) {
-                opened.data.fill(0); status.text = "Restore cancelled"; return
+                opened?.data?.fill(0); stream?.key?.fill(0); status.text = "Restore cancelled"; return
             }
             task({
-                try { requireNotNull(contentResolver.openOutputStream(uri,"w")).use { it.write(opened.data) } }
-                finally { opened.data.fill(0) }
+                try {
+                    requireNotNull(contentResolver.openOutputStream(uri,"w")).use { out ->
+                        if(stream != null) ChunkedSnapshot.restore(stream.key,stream.manifest,{ id ->
+                            retry { request(stream.connection,"GET",id) }
+                        },out,{ chunks, bytes -> progress("Restoring",chunks,bytes) })
+                        else out.write(requireNotNull(opened).data)
+                    }
+                } catch(e: Exception) {
+                    // The destination was explicitly created by the user. Avoid leaving an incomplete restore when supported.
+                    runCatching { DocumentsContract.deleteDocument(contentResolver,uri) }
+                    throw IOException("Restore incomplete; check destination for partial file",e)
+                } finally { opened?.data?.fill(0); stream?.key?.fill(0) }
             }, { status.text = "Restored to selected destination" })
         }
     }
     override fun onDestroy() {
-        pending?.data?.fill(0); pending = null
-        worker.shutdown()
+        clearPending()
+        worker.shutdownNow()
         super.onDestroy()
     }
 }
