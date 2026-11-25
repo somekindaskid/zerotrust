@@ -27,6 +27,15 @@ test('authenticated ciphertext storage, isolation, retry, recoverable deletion',
     assert.deepEqual(await readFile(join(root,a,id)),data);
     assert.deepEqual(Buffer.from(await (await fetch(url,{headers})).arrayBuffer()),data);
     assert.deepEqual(await (await fetch(base+a+'/objects',{headers})).json(),{objects:[id]});
+    const snapshotId = randomBytes(16).toString('hex');
+    const snapshotUrl = base+a+'/objects/'+snapshotId;
+    const snapshot = Buffer.concat([Buffer.from('ZT02'),randomBytes(64)]);
+    assert.equal((await fetch(snapshotUrl,{method:'PUT',headers,body:snapshot})).status,201);
+    assert.deepEqual(await (await fetch(base+a+'/snapshots',{headers})).json(),{objects:[snapshotId]});
+    assert.equal((await fetch(base+b+'/snapshots',{headers})).status,401);
+    assert.equal((await fetch(snapshotUrl,{method:'DELETE',headers})).status,200);
+    assert.deepEqual(await (await fetch(base+a+'/snapshots',{headers})).json(),{objects:[]});
+    assert.equal((await fetch(base+a+'/trash/'+snapshotId,{method:'POST',headers})).status,200);
     assert.equal((await fetch(url,{method:'DELETE',headers})).status,200);
     assert.equal((await fetch(url,{headers})).status,404);
     const trash = base+a+'/trash';
