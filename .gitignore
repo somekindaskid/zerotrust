@@ -1,0 +1,19 @@
+# Local secrets and private data
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.pfx
+*.key
+*.pem
+local.properties
+secrets/
+backups/
+storage/
+node_modules/
+dist/
+build/
+.gradle/
+.idea/
+*.log
