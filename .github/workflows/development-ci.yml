@@ -60,6 +60,7 @@ jobs:
 
   loof:
     name: Upload development builds to Loof
+    environment: LOOF_ANDROID_UPLOAD_KEY
     needs: [server, android]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -85,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$LOOF_ANDROID_UPLOAD_KEY" || -z "$LOOF_WINDOWS_UPLOAD_KEY" ]]; then
-            echo "::error::Configure both Loof upload keys in repository Actions secrets."
+            echo "::error::Configure both Loof upload keys in the LOOF_ANDROID_UPLOAD_KEY environment or repository Actions secrets."
             exit 1
           fi
           upload() {
@@ -93,10 +94,9 @@ jobs:
             test -s "$file"
             curl --fail --silent --show-error --output /dev/null \
               --proto '=https' --connect-timeout 15 --max-time 300 \
-              --header "Authorization: Bearer $key" \
               --form-string "path=$target" \
               --form "file=@$file" \
-              "https://loof.lol/api/v1/cdn/$slug/files"
+              "https://loof.lol/api/v1/cdn/$slug/files?key=$key"
             printf 'Uploaded %s/%s\n' "$slug" "$target"
           }
           android=out/android/app-debug.apk
