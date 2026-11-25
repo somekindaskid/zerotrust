@@ -63,7 +63,9 @@ class MainActivity : Activity() {
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
-        button("Delete selected object") { deleteObject() }
+        button("Move selected object to trash") { deleteObject() }
+        button("List trash") { listObjects(true) }
+        button("Recover selected object from trash") { recoverObject() }
         status = label("Ready. No keys or tokens are saved by this prototype.")
     }
 
@@ -96,9 +98,9 @@ class MainActivity : Activity() {
         }
         return out.toByteArray()
     }
-    private fun request(c: Connection, method: String, id: String? = null, payload: ByteArray? = null): ByteArray {
+    private fun request(c: Connection, method: String, id: String? = null, payload: ByteArray? = null, trash: Boolean = false): ByteArray {
         val suffix = if(id == null) "" else "/" + id
-        val conn = URL("http://127.0.0.1:8787/v1/devices/" + c.device + "/objects" + suffix).openConnection() as HttpURLConnection
+        val conn = URL("http://127.0.0.1:8787/v1/devices/" + c.device + (if (trash) "/trash" else "/objects") + suffix).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method; conn.instanceFollowRedirects = false
             conn.connectTimeout = 10000; conn.readTimeout = 30000
@@ -140,15 +142,15 @@ class MainActivity : Activity() {
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Encrypted backup saved. Object: " + id })
     }
-    private fun listObjects() {
+    private fun listObjects(trash: Boolean = false) {
         val c = connection()
         task({
-            val arr = JSONObject(request(c,"GET").toString(Charsets.UTF_8)).getJSONArray("objects")
+            val arr = JSONObject(request(c,"GET",trash=trash).toString(Charsets.UTF_8)).getJSONArray("objects")
             require(arr.length() <= 10000)
             (0 until arr.length()).map { arr.getString(it) }.filter { it.matches(Regex("[a-f0-9]{32}")) }
         }, { ids ->
-            status.text = ids.size.toString() + " encrypted objects"
-            if(ids.isNotEmpty()) AlertDialog.Builder(this).setTitle("Choose object")
+            status.text = ids.size.toString() + if (trash) " objects in trash" else " encrypted objects"
+            if(ids.isNotEmpty()) AlertDialog.Builder(this).setTitle(if (trash) "Choose deleted object" else "Choose object")
                 .setItems(ids.toTypedArray()) { _, which -> objectId.setText(ids[which]) }.show()
         })
     }
@@ -167,10 +169,17 @@ class MainActivity : Activity() {
     }
     private fun deleteObject() {
         val id = selectedId(); val c = connection()
-        AlertDialog.Builder(this).setTitle("Permanently delete encrypted object?")
-            .setMessage("This prototype has no trash or undo. A deleted object cannot be restored from this server.")
+        AlertDialog.Builder(this).setTitle("Move encrypted object to trash?")
+            .setMessage("The encrypted object remains on the server and counts toward the quota. Recover it from trash if needed.")
             .setNegativeButton("Cancel",null)
-            .setPositiveButton("Delete") { _,_ -> task({request(c,"DELETE",id); Unit},{status.text="Object deleted"}) }.show()
+            .setPositiveButton("Move to trash") { _,_ -> task({request(c,"DELETE",id); Unit},{status.text="Object moved to trash"}) }.show()
+    }
+    private fun recoverObject() {
+        val id = selectedId(); val c = connection()
+        AlertDialog.Builder(this).setTitle("Recover this encrypted object?")
+            .setMessage("The object will become available for normal restoration again.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Recover") { _,_ -> task({request(c,"POST",id,trash=true); Unit},{status.text="Object recovered"}) }.show()
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
