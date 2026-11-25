@@ -105,6 +105,7 @@ class MainActivity : Activity() {
         }
         button("Encrypt selected file") { backup() }
         button("Prepare and upload encrypted snapshot") { snapshot() }
+        button("Incremental snapshot using selected history ID") { snapshot(incremental=true) }
         button("Resume queued snapshot") { resumeQueued() }
         rootLayout.addView(Button(this).apply {
             text = "Pause upload"
@@ -252,7 +253,7 @@ class MainActivity : Activity() {
         return results
     }
 
-    private fun snapshot(confirmedFolder: Boolean = false) {
+    private fun snapshot(confirmedFolder: Boolean = false, incremental: Boolean = false) {
         val tree = selectedFolder
         val uris = selected.toList()
         require(tree != null || uris.size in 1..ChunkedSnapshot.MAX_FILES)
@@ -261,25 +262,43 @@ class MainActivity : Activity() {
                 .setMessage("Only the folder you selected will be read, including its subfolders. Limits: 256 files, up to 8 GiB of source data and 8 levels of folders, subject to available server quota. This is a one-time backup, not a background task.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Create snapshot") { _,_ ->
-                    try { snapshot(true) } catch (_: Exception) { status.text = "Check the credentials and folder selection." }
+                    try { snapshot(true,incremental) } catch (_: Exception) { status.text = "Check the credentials and folder selection." }
                 }.show()
             return
         }
         require(!queue().exists()) { "Resume or discard the pending snapshot first" }
+        val baseId = if(incremental) selectedId() else null
         val c = connection(); val k = Vault.key(key.text.toString().trim())
         pauseRequested = false; uploading = true
         task({
             try {
                 val sources = if(tree == null) uris.map { SourceFile(it,displayName(it)) } else folderFiles(tree)
-                val input = sources.map { source ->
+                val input = sources.sortedBy { it.path }.map { source ->
                     ChunkedSnapshot.Source(source.path) { requireNotNull(contentResolver.openInputStream(source.uri)) }
                 }
                 val q = queue()
-                q.prepare(c.device,k,input) { chunks, bytes -> progress("Preparing encrypted queue",chunks,bytes) }
+                val baseline = baseId?.let { id ->
+                    val blob = retry { request(c,"GET",id) }
+                    try {
+                        require(Vault.kind(blob) == "ZT04")
+                        val opened = Vault.open(k,id,blob)
+                        try {
+                            require(opened.name == ChunkedSnapshot.MANIFEST_NAME)
+                            ChunkedSnapshot.decode(opened.data)
+                        } finally { opened.data.fill(0) }
+                    } finally { blob.fill(0) }
+                }
+                val fetch: ((String)->ByteArray)? = if(baseline == null) null else { id -> retry { request(c,"GET",id) } }
+                q.prepare(c.device,k,input,baseline,fetch) { chunks, bytes -> progress("Preparing encrypted queue",chunks,bytes) }
                 q.resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
-                    { chunks, bytes -> progress("Uploading",chunks,bytes) }, { pauseRequested })
+                    { chunks, bytes -> progress("Uploading",chunks,bytes) }, { pauseRequested }, { id, bytes -> remoteMatches(c,id,bytes) })
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Encrypted streaming snapshot saved. Choose restore to save its ZIP archive." })
+    }
+
+    private fun remoteMatches(c: Connection,id: String,expected: ByteArray): Boolean {
+        val actual = try { retry { request(c,"GET",id) } } catch(_: Exception) { return false }
+        try { return actual.contentEquals(expected) } finally { actual.fill(0) }
     }
 
     private fun resumeQueued() {
@@ -289,7 +308,7 @@ class MainActivity : Activity() {
         task({
             try {
                 queue().resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
-                    { chunks, bytes -> progress("Resuming",chunks,bytes) },{ pauseRequested })
+                    { chunks, bytes -> progress("Resuming",chunks,bytes) },{ pauseRequested },{ id, bytes -> remoteMatches(c,id,bytes) })
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Queued snapshot uploaded" })
     }
