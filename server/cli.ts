@@ -33,6 +33,12 @@ async function main() {
       const id = randomBytes(16).toString('hex'), token = randomBytes(32).toString('base64url');
       devices[id] = createHash('sha256').update(token).digest('hex'); await save(devices);
       console.log('Development device ID: '+id+'\nOne-time displayed access token: '+token+'\nKeep both private. This is not the encryption key.');
+    } else if (cmd === 'rotate') {
+      const id = process.argv[3] || '';
+      if (!idPattern.test(id) || !Object.hasOwn(devices,id)) throw new Error('Unknown active device');
+      const token = randomBytes(32).toString('base64url');
+      devices[id] = createHash('sha256').update(token).digest('hex'); await save(devices);
+      console.log('New access token: '+token+'\\nOld token invalidated. Content encryption key unchanged.');
     } else if (cmd === 'revoke') {
       const id = process.argv[3] || '';
       if (!idPattern.test(id) || !Object.hasOwn(devices,id)) throw new Error('Unknown device');
@@ -42,7 +48,10 @@ async function main() {
         const dir = join(data,id);
         const names = (await readdir(dir).catch(e=>{if(e.code==='ENOENT')return [];throw e;})).filter(x=>idPattern.test(x));
         let bytes = 0; for (const name of names) bytes += (await stat(join(dir,name))).size;
-        console.log(JSON.stringify({device:id,objects:names.length,bytes}));
+        const trashDir=join(dir,'.trash');
+        const deleted=(await readdir(trashDir).catch(e=>{if(e.code==='ENOENT')return [];throw e;})).filter(x=>idPattern.test(x));
+        let trashBytes=0; for (const name of deleted) trashBytes += (await stat(join(trashDir,name))).size;
+        console.log(JSON.stringify({device:id,objects:names.length,bytes,trashObjects:deleted.length,trashBytes}));
       }
     } else if (cmd === 'start') {
       if (!Object.keys(devices).length) throw new Error('Create a development device first');
@@ -56,7 +65,7 @@ async function main() {
           process.once('SIGINT',close); process.once('SIGTERM',close);
         });
       });
-    } else {throw new Error('Use add, revoke DEVICE_ID, stats, or start');}
+    } else {throw new Error('Use add, rotate DEVICE_ID, revoke DEVICE_ID, stats, or start');}
   } finally {await unlink(lock);}
 }
 main().catch(e=>{console.error(e.code==='EEXIST'?'Another operator command is running; stop it first. If crashed, inspect the lock before removal.':'Operator command failed: '+e.message);process.exitCode=1;});
