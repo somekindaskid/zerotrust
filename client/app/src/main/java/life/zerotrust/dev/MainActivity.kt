@@ -72,6 +72,12 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val shell=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(15,17,20)) }
         setContentView(shell)
+        shell.setOnApplyWindowInsetsListener { view, insets ->
+            @Suppress("DEPRECATION")
+            view.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
+            insets
+        }
+        shell.requestApplyInsets()
         shell.addView(TextView(this).apply {
             text="zerotrust"; textSize=28f; setTextColor(Color.WHITE); setPadding(dp(18),dp(12),dp(18),dp(4))
         })
@@ -227,7 +233,7 @@ class MainActivity : Activity() {
                 try {
                     val next=Endpoint.normalize(input.text.toString(),allowLocal())
                     if(next!=endpoint) {
-                        endpoint=next; device.text.clear(); token.text.clear(); key.text.clear()
+                        endpoint=next; device.text.clear(); token.text.clear(); key.text.clear(); objectId.text.clear()
                     }
                     serverLabel.text="Server: $endpoint"
                     status.text="Server origin selected. Enter its credentials and verify access."
@@ -401,7 +407,7 @@ class MainActivity : Activity() {
     }
 
     private fun remoteMatches(c: Connection,id: String,expected: ByteArray): Boolean {
-        val actual = try { retry { request(c,"GET",id) } } catch(_: Exception) { return false }
+        val actual = try { retry { request(c,"GET",id) } } catch(e: InterruptedException) { throw e } catch(_: Exception) { return false }
         try { return actual.contentEquals(expected) } finally { actual.fill(0) }
     }
 
