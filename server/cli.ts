@@ -57,12 +57,15 @@ async function main() {
       if (!Object.keys(devices).length) throw new Error('Create a development device first');
       const quotaMiB = Number(process.env.ZT_DEVICE_QUOTA_MIB || '1024');
       if (!Number.isSafeInteger(quotaMiB) || quotaMiB < 16 || quotaMiB > 102400) throw new Error('ZT_DEVICE_QUOTA_MIB must be an integer from 16 to 102400');
-      const server = await createBackupServer(data, devices, quotaMiB * 1024 * 1024);
+      const certPath=process.env.ZT_TLS_CERT_FILE, keyPath=process.env.ZT_TLS_KEY_FILE;
+      if(Boolean(certPath)!==Boolean(keyPath)) throw new Error('Configure both ZT_TLS_CERT_FILE and ZT_TLS_KEY_FILE or neither');
+      const tls=certPath&&keyPath?{cert:await readFile(certPath),key:await readFile(keyPath)}:undefined;
+      const server = await createBackupServer(data, devices, quotaMiB * 1024 * 1024,tls);
       await new Promise<void>((ok,fail)=>{
         server.once('error',fail);
         server.listen(8787,'127.0.0.1',()=>{
           server.removeListener('error',fail);
-          console.log('zerotrust development API listening only on 127.0.0.1:8787');
+          console.log('zerotrust development '+(tls?'HTTPS':'HTTP')+' API listening only on 127.0.0.1:8787');
           const close=()=>server.close(()=>ok());
           process.once('SIGINT',close); process.once('SIGTERM',close);
         });
