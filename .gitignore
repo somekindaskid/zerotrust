@@ -17,3 +17,5 @@ build/
 .gradle/
 .idea/
 *.log
+*.jar
+*.apk

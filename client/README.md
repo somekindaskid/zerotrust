@@ -1,5 +1,9 @@
-# Android client
+# Android development client
 
-Planned GrapheneOS-first universal Android APK without Google Play Services. Proposed Kotlin, Android system file picker and WorkManager. The owner controls selection, schedule, cancellation, restore, recovery and exports. No root, permission bypasses, invisible collection or silent disclosure. Use platform cryptographic libraries and reviewed key management; do not send plaintext or content keys to the server.
+Kotlin Android app (min SDK 26, compile/target SDK 35), no Google Play Services. Explicit system file picker; one file at a time up to 8 MiB. The app encrypts filename and contents before upload and restores only after authentication, to an owner-selected destination. Keys and credentials are session-only. Do not use real files.
 
-Start with a small buildable scaffold and explicit selection of synthetic test files. Confirm minimum Android SDK, target SDK, package ID, supported ABIs and signing strategy before release. See ../docs/SPEC.md and ../docs/PROTOCOL.md. No source code or build commands yet.
+Build requirements: JDK 17, Android SDK 35 and Gradle 8.9. From this directory run gradle :app:assembleDebug. A Gradle wrapper and dependency verification remain pending. Debug APK output: app/build/outputs/apk/debug/app-debug.apk. No release build/signing configured; the main manifest disallows cleartext. Android SDK build and device testing are pending.
+
+Start Windows development server, then use a developer-owned Android test device with USB debugging and adb reverse tcp:8787 tcp:8787 (or a test emulator). Install the debug APK via Android Studio or adb install app/build/outputs/apk/debug/app-debug.apk. Manually enter generated device ID and token, create and privately retain a separate recovery key, select a synthetic file and explicitly back it up. Use object list and restore to a chosen destination, then compare to the synthetic source.
+
+Test the pure Kotlin encryption core with kotlinc app/src/main/java/life/zerotrust/dev/Vault.kt tests/VaultTest.kt -include-runtime -d vault-test.jar then java -jar vault-test.jar. See ../docs/DEV-PROTOCOL.md for limitations. Disable USB debugging when finished.

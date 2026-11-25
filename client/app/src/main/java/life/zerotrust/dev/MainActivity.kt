@@ -1,0 +1,198 @@
+package life.zerotrust.dev
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.view.WindowManager
+import android.widget.*
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import org.json.JSONObject
+
+class MainActivity : Activity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var layout: LinearLayout
+    private lateinit var device: EditText
+    private lateinit var token: EditText
+    private lateinit var key: EditText
+    private lateinit var objectId: EditText
+    private lateinit var status: TextView
+    private lateinit var selection: TextView
+    private var selected: Uri? = null
+    private var pending: Vault.Opened? = null
+    private var busy = false
+    private data class Connection(val device: String, val token: String)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
+        setContentView(ScrollView(this).apply { addView(layout) })
+        label("zerotrust / development").textSize = 26f
+        label("Synthetic test files only. Local USB connection to the owner's Windows server. No automatic collection.")
+        device = field("Device ID")
+        token = field("Access token",true)
+        key = field("Recovery key (never sent to server)",true)
+        button("Generate a new recovery key") {
+            AlertDialog.Builder(this).setTitle("Create a new key?")
+                .setMessage("A different key cannot open earlier backups. Save this new key privately before creating a test backup.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Generate") { _,_ -> key.setText(Vault.newKey()) }.show()
+        }
+        CheckBox(this).apply {
+            text = "Show recovery key on this screen"
+            setOnCheckedChangeListener { _, checked ->
+                key.inputType = InputType.TYPE_CLASS_TEXT or if (checked) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            layout.addView(this)
+        }
+        selection = label("No file selected")
+        button("Choose a file") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, 10)
+        }
+        button("Encrypt and back up selected file") { backup() }
+        button("List encrypted objects") { listObjects() }
+        objectId = field("Object ID to restore or delete")
+        button("Restore selected object") { restore() }
+        button("Delete selected object") { deleteObject() }
+        status = label("Ready. No keys or tokens are saved by this prototype.")
+    }
+
+    private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,12,0,12); layout.addView(this) }
+    private fun field(hintText: String, secret: Boolean = false) = EditText(this).apply {
+        hint = hintText; setSingleLine(true); setSaveEnabled(false)
+        inputType = InputType.TYPE_CLASS_TEXT or if(secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+        layout.addView(this)
+    }
+    private fun button(title: String, action: () -> Unit) {
+        layout.addView(Button(this).apply {
+            text = title; setOnClickListener {
+                if (busy || pending != null) status.text = "Finish the current action first"
+                else try { action() } catch (_: Exception) { status.text = "Check the required inputs and try again." }
+            }
+        })
+    }
+    private fun connection(): Connection {
+        val d = device.text.toString().trim(); val t = token.text.toString().trim()
+        require(d.matches(Regex("[a-f0-9]{32}")) && t.matches(Regex("[A-Za-z0-9_-]{43}")))
+        return Connection(d,t)
+    }
+    private fun selectedId(): String = objectId.text.toString().trim().also { require(it.matches(Regex("[a-f0-9]{32}"))) }
+    private fun readBounded(stream: InputStream, max: Int): ByteArray {
+        val out = ByteArrayOutputStream(); val buf = ByteArray(8192)
+        while(true) {
+            val n = stream.read(buf); if(n < 0) break
+            require(out.size() + n <= max) { "File exceeds prototype limit" }; out.write(buf,0,n)
+        }
+        return out.toByteArray()
+    }
+    private fun request(c: Connection, method: String, id: String? = null, payload: ByteArray? = null): ByteArray {
+        val suffix = if(id == null) "" else "/" + id
+        val conn = URL("http://127.0.0.1:8787/v1/devices/" + c.device + "/objects" + suffix).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method; conn.instanceFollowRedirects = false
+            conn.connectTimeout = 10000; conn.readTimeout = 30000
+            conn.setRequestProperty("Authorization", "Bearer " + c.token)
+            if(payload != null) {
+                conn.doOutput = true; conn.setRequestProperty("Content-Type","application/octet-stream")
+                conn.setFixedLengthStreamingMode(payload.size); conn.outputStream.use { it.write(payload) }
+            }
+            val code = conn.responseCode
+            require(code in 200..299) { "Request rejected" }
+            return conn.inputStream.use { readBounded(it,Vault.MAX_FILE+8192) }
+        } finally { conn.disconnect() }
+    }
+    private fun <T> task(job: () -> T, done: (T) -> Unit, discard: (T) -> Unit = {}) {
+        busy = true; status.text = "Working…"
+        worker.execute {
+            val result = runCatching(job)
+            runOnUiThread {
+                busy = false
+                if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
+                result.onSuccess(done).onFailure { status.text = "Operation failed. Check connection, credentials, key and file size." }
+            }
+        }
+    }
+    private fun displayName(uri: Uri): String {
+        return contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+            if(it.moveToFirst()) it.getString(0) else null
+        } ?: "backup-file"
+    }
+    private fun backup() {
+        val uri = requireNotNull(selected); val c = connection()
+        val k = Vault.key(key.text.toString().trim())
+        task({
+            try {
+                val id = Vault.newId()
+                val name = displayName(uri)
+                val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { readBounded(it,Vault.MAX_FILE) }
+                try { request(c,"PUT",id,Vault.seal(k,id,name,bytes)); id } finally { bytes.fill(0) }
+            } finally { k.fill(0) }
+        }, { id -> objectId.setText(id); status.text = "Encrypted backup saved. Object: " + id })
+    }
+    private fun listObjects() {
+        val c = connection()
+        task({
+            val arr = JSONObject(request(c,"GET").toString(Charsets.UTF_8)).getJSONArray("objects")
+            require(arr.length() <= 10000)
+            (0 until arr.length()).map { arr.getString(it) }.filter { it.matches(Regex("[a-f0-9]{32}")) }
+        }, { ids ->
+            status.text = ids.size.toString() + " encrypted objects"
+            if(ids.isNotEmpty()) AlertDialog.Builder(this).setTitle("Choose object")
+                .setItems(ids.toTypedArray()) { _, which -> objectId.setText(ids[which]) }.show()
+        })
+    }
+    private fun restore() {
+        val id = selectedId(); val c = connection(); val k = Vault.key(key.text.toString().trim())
+        task({
+            try { Vault.open(k,id,request(c,"GET",id)) } finally { k.fill(0) }
+        }, { opened ->
+            pending = opened; status.text = "Verified. Choose where to save the restored file."
+            try {
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "application/octet-stream"; putExtra(Intent.EXTRA_TITLE,opened.name)
+                }, 11)
+            } catch (_: Exception) { opened.data.fill(0); pending=null; status.text = "No save destination available." }
+        }, { it.data.fill(0) })
+    }
+    private fun deleteObject() {
+        val id = selectedId(); val c = connection()
+        AlertDialog.Builder(this).setTitle("Permanently delete encrypted object?")
+            .setMessage("This prototype has no trash or undo. A deleted object cannot be restored from this server.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Delete") { _,_ -> task({request(c,"DELETE",id); Unit},{status.text="Object deleted"}) }.show()
+    }
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode == 10 && resultCode == RESULT_OK) {
+            selected = data?.data
+            selection.text = if(selected != null) "File selected (not yet uploaded)" else "No file selected"
+        }
+        if(requestCode == 11) {
+            val opened = pending ?: return; pending = null
+            val uri = data?.data
+            if(resultCode != RESULT_OK || uri == null) {
+                opened.data.fill(0); status.text = "Restore cancelled"; return
+            }
+            task({
+                try { requireNotNull(contentResolver.openOutputStream(uri,"w")).use { it.write(opened.data) } }
+                finally { opened.data.fill(0) }
+            }, { status.text = "Restored to selected destination" })
+        }
+    }
+    override fun onDestroy() {
+        pending?.data?.fill(0); pending = null
+        worker.shutdown()
+        super.onDestroy()
+    }
+}

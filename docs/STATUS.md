@@ -1,25 +1,18 @@
 # Project status — 2026-11-25
 
-## Current phase
+Phase 1 / early Phase 2: development-only manual backup prototype. Source added; production design remains unapproved.
 
-Phase 0: initial design documentation. No app code, builds, runtime tests, secrets or production deployment. Documentation is a draft requiring owner and security review.
+Implemented in source:
+- Kotlin Android file picker, explicit manual backup, opaque object listing, authenticated restore to a chosen destination, confirmed permanent deletion, temporary credentials and recovery key.
+- Platform AES-256-GCM encryption of names and file bytes; random object IDs and nonces; no server-side content keys.
+- Node.js/TypeScript local ciphertext API, device-token isolation, quota, atomic writes, identical retry handling; offline operator CLI for enrolment/revocation/stats.
+- Android Gradle project and debug-only local network configuration.
 
-- [x] Project name and charter.
-- [x] Draft requirements, architecture, threat model, protocol design contract and roadmap.
-- [x] Agent instructions and component READMEs.
-- [ ] Owner review and design decisions.
-- [ ] Android and Windows scaffolds.
-- [ ] Tests, CI and release integration.
-- [ ] Independent cryptographic/security review.
+Test record:
+- Local Linux Node 22.16.0: node --experimental-strip-types --test test.ts passed (one integration test covering authentication, isolation, malformed data, upload, identical and conflicting retries, read/list and deletion).
+- Local JVM Kotlin: kotlinc Vault.kt VaultTest.kt -include-runtime -d vault-test.jar and java -jar vault-test.jar passed (round trip, randomized ciphertext, wrong key/ID, tampering and filename sanitization).
+- Full Android build, device UI, Windows runtime, CLI integration, Android-to-server end-to-end and independent review NOT run at time of this commit.
 
-## Next change
+Remaining: reviewed production crypto/recovery/TLS, Keystore storage, snapshots, folder support, resumable/incremental and scheduled jobs, admin UI, retention, consent-based export (no unattended disclosure), signed updates, release pipeline/Loof, dependency locking, full platform and adversarial tests.
 
-Resolve Phase 1 design decisions and create small local scaffolds with no remote exposure and synthetic test data. Record the exact commands executed and outcomes here. No production secrets.
-
-## Pending questions
-
-Supported OS versions; reviewed key hierarchy and recovery scheme; GCM nonce/serialization strategy; direct-IP TLS trust; auth and storage layout; metadata leakage; deletion/retention defaults; Loof integration and signing process.
-
-## Test record
-
-Documentation only; no application tests exist or were run. Do not treat this project as ready for real backup data.
+No production release, signing credentials or real backup data. Use only synthetic files in local development. See DEV-PROTOCOL.md for exact prototype limits.

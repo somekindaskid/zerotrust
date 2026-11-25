@@ -1,0 +1,14 @@
+{
+  "name": "zerotrust-server",
+  "version": "0.1.0-dev",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22.16.0"},
+  "scripts": {
+    "start": "node --experimental-strip-types cli.ts start",
+    "device:add": "node --experimental-strip-types cli.ts add",
+    "device:revoke": "node --experimental-strip-types cli.ts revoke",
+    "stats": "node --experimental-strip-types cli.ts stats",
+    "test": "node --experimental-strip-types --test test.ts"
+  }
+}
