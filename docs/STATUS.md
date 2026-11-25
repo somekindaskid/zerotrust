@@ -20,3 +20,7 @@ No production release, signing credentials or real backup data. Use only synthet
 ## Recovery and storage branch
 
 Added device-scoped recoverable trash, quota accounting for trash, Android trash selection and recovery, and offline rotation of active device access tokens. Added integration assertions for trash listing, isolation, rejected reuse of trashed IDs and restoration. These branch changes have not yet been built or executed in CI; earlier test claims are historical and have not been independently reproduced in this turn. No production readiness claim. Full build, Loof endpoint validation, platform/device tests, persistent keys and reviewed production protocol remain outstanding.
+
+### Local credential storage and build gate
+
+Implemented explicit opt-in Android Keystore-backed credential save/load/clear and added Gradle JVM encryption test integration to CI. The branch adds JUnit 4.13.2 (EPL-1.0); dependency verification/locking still needs review. No new production endpoint, automatic backups or unattended collection. The JVM test is configured but not yet executed in this turn; device Keystore behavior, full APK, Windows tests and Loof upload are unverified. Loof API documentation could not be independently retrieved; verify provider endpoint and authentication before relying on uploads.
