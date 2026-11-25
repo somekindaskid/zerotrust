@@ -10,8 +10,11 @@ import javax.crypto.spec.SecretKeySpec
 object Vault {
     const val MAX_FILE = 8 * 1024 * 1024
     private val rng = SecureRandom()
-    private val magic = "ZT01".toByteArray(Charsets.US_ASCII)
-    private val snapshotMagic = "ZT02".toByteArray(Charsets.US_ASCII)
+    private val kinds = setOf("ZT01","ZT02","ZT03","ZT04")
+    fun kind(blob: ByteArray): String {
+        require(blob.size >= 4)
+        return blob.copyOfRange(0,4).toString(Charsets.US_ASCII).also { require(it in kinds) }
+    }
     private fun random(n: Int) = ByteArray(n).also(rng::nextBytes)
     fun newKey(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(random(32))
     fun key(text: String): ByteArray {
@@ -19,30 +22,31 @@ object Vault {
         return Base64.getUrlDecoder().decode(text).also { require(it.size == 32) }
     }
     fun newId() = random(16).joinToString("") { "%02x".format(it.toInt() and 255) }
-    private fun cipher(mode: Int, key: ByteArray, id: String, nonce: ByteArray, snapshot: Boolean): Cipher {
+    private fun cipher(mode: Int, key: ByteArray, id: String, nonce: ByteArray, kind: String): Cipher {
         require(key.size == 32 && id.matches(Regex("[a-f0-9]{32}")) && nonce.size == 12)
         return Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
-            updateAAD(((if (snapshot) "zerotrust-dev-v2:" else "zerotrust-dev-v1:") + id).toByteArray(Charsets.US_ASCII))
+            require(kind in kinds)
+            updateAAD(("zerotrust-dev-v" + kind.last() + ":" + id).toByteArray(Charsets.US_ASCII))
         }
     }
-    fun seal(key: ByteArray, id: String, name: String, data: ByteArray): ByteArray = sealObject(key,id,name,data,false)
-    fun sealSnapshot(key: ByteArray, id: String, name: String, data: ByteArray): ByteArray = sealObject(key,id,name,data,true)
-    private fun sealObject(key: ByteArray, id: String, name: String, data: ByteArray, snapshot: Boolean): ByteArray {
+    fun seal(key: ByteArray, id: String, name: String, data: ByteArray): ByteArray = sealObject(key,id,name,data,"ZT01")
+    fun sealSnapshot(key: ByteArray, id: String, name: String, data: ByteArray): ByteArray = sealObject(key,id,name,data,"ZT02")
+    fun sealChunk(key: ByteArray, id: String, name: String, data: ByteArray): ByteArray = sealObject(key,id,name,data,"ZT03")
+    fun sealManifest(key: ByteArray, id: String, name: String, data: ByteArray): ByteArray = sealObject(key,id,name,data,"ZT04")
+    private fun sealObject(key: ByteArray, id: String, name: String, data: ByteArray, kind: String): ByteArray {
         val encoded = name.toByteArray(Charsets.UTF_8)
         require(encoded.size in 1..4096 && data.size <= MAX_FILE)
         val plain = ByteBuffer.allocate(4 + encoded.size + data.size).putInt(encoded.size).put(encoded).put(data).array()
         val nonce = random(12)
-        return try { (if(snapshot) snapshotMagic else magic) + nonce + cipher(Cipher.ENCRYPT_MODE, key, id, nonce, snapshot).doFinal(plain) }
+        return try { kind.toByteArray(Charsets.US_ASCII) + nonce + cipher(Cipher.ENCRYPT_MODE, key, id, nonce, kind).doFinal(plain) }
         finally { plain.fill(0) }
     }
     data class Opened(val name: String, val data: ByteArray)
     fun open(key: ByteArray, id: String, blob: ByteArray): Opened {
         require(blob.size in 37..(MAX_FILE + 8192))
-        val header = blob.copyOfRange(0,4)
-        val snapshot = header.contentEquals(snapshotMagic)
-        require(snapshot || header.contentEquals(magic))
-        val plain = cipher(Cipher.DECRYPT_MODE, key, id, blob.copyOfRange(4, 16), snapshot).doFinal(blob, 16, blob.size - 16)
+        val kind = kind(blob)
+        val plain = cipher(Cipher.DECRYPT_MODE, key, id, blob.copyOfRange(4, 16), kind).doFinal(blob, 16, blob.size - 16)
         try {
             val b = ByteBuffer.wrap(plain); require(b.remaining() >= 4)
             val n = b.int; require(n in 1..4096 && n <= b.remaining() && b.remaining() - n <= MAX_FILE)
