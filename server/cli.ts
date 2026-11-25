@@ -2,6 +2,7 @@ import {mkdir, readFile, writeFile, rename, unlink, readdir, stat} from 'node:fs
 import {join, resolve} from 'node:path';
 import {randomBytes, createHash, randomUUID} from 'node:crypto';
 import {createBackupServer} from './server.ts';
+import {cleanupScratch} from './cleanup.ts';
 
 const root = resolve(process.env.ZT_DATA_DIR || './storage');
 const config = join(root, 'devices.json');
@@ -53,6 +54,10 @@ async function main() {
         let trashBytes=0; for (const name of deleted) trashBytes += (await stat(join(trashDir,name))).size;
         console.log(JSON.stringify({device:id,objects:names.length,bytes,trashObjects:deleted.length,trashBytes}));
       }
+    } else if(cmd==='cleanup-scratch'){
+      const flag=process.argv[3];
+      if(flag!==undefined&&flag!=='--apply')throw new Error('Use cleanup-scratch or cleanup-scratch --apply');
+      console.log(JSON.stringify(await cleanupScratch(data,flag==='--apply')));
     } else if (cmd === 'start') {
       if (!Object.keys(devices).length) throw new Error('Create a development device first');
       const quotaMiB = Number(process.env.ZT_DEVICE_QUOTA_MIB || '1024');
@@ -70,7 +75,7 @@ async function main() {
           process.once('SIGINT',close); process.once('SIGTERM',close);
         });
       });
-    } else {throw new Error('Use add, rotate DEVICE_ID, revoke DEVICE_ID, stats, or start');}
+    } else {throw new Error('Use add, rotate DEVICE_ID, revoke DEVICE_ID, stats, cleanup-scratch, or start');}
   } finally {await unlink(lock);}
 }
 main().catch(e=>{console.error(e.code==='EEXIST'?'Another operator command is running; stop it first. If crashed, inspect the lock before removal.':'Operator command failed: '+e.message);process.exitCode=1;});
