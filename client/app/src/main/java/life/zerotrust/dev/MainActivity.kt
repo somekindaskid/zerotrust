@@ -40,7 +40,7 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply { addView(panel); visibility = if(pages.childCount==0) android.view.View.VISIBLE else android.view.View.GONE }
         pages.addView(scroll,FrameLayout.LayoutParams(-1,-1))
         tabs.addView(Button(this).apply {
-            text=title; textSize=12f; isAllCaps=false
+            text=title; textSize=12f; setAllCaps(false)
             setOnClickListener {
                 for(i in 0 until pages.childCount) pages.getChildAt(i).visibility=android.view.View.GONE
                 scroll.visibility=android.view.View.VISIBLE
@@ -189,7 +189,14 @@ class MainActivity : Activity() {
         }
         label("Security and recovery").textSize=22f
         label("Keep your recovery key separately. A development build is not approved for sensitive files.")
-        label("Update installation is not enabled until persistent signing and a trusted update channel are configured.")
+        label("Check a locally selected APK for matching package identity, signer and a higher version. This does not install it.")
+        button("Check local APK update") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type="application/vnd.android.package-archive"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, 23)
+        }
+        label("In-app installation and trusted online update checks remain disabled.")
     }
 
     private fun requestReminder(days: Int) {
@@ -236,7 +243,7 @@ class MainActivity : Activity() {
     }
     private fun button(title: String, action: () -> Unit) {
         rootLayout.addView(Button(this).apply {
-            text = title; isAllCaps=false; setOnClickListener {
+            text = title; setAllCaps(false); setOnClickListener {
                 if (busy || pending != null || pendingStream != null) status.text = "Finish the current action first"
                 else try { action() } catch (_: Exception) { status.text = "Check the required inputs and try again." }
             }
@@ -488,6 +495,12 @@ class MainActivity : Activity() {
             selected = emptyList()
             selectedFolder = if(resultCode == RESULT_OK) data?.data?.takeIf { DocumentsContract.isTreeUri(it) } else null
             selection.text = if(selectedFolder == null) "No folder selected" else "Folder selected; not yet read or uploaded"
+        }
+        if(requestCode == 23 && resultCode == RESULT_OK) {
+            val uri=data?.data ?: return
+            task({
+                UpdateCheck.check(this,uri)
+            }, { version -> status.text="APK metadata matches this app and is newer: $version. Installation not performed." })
         }
         if(requestCode == 11) {
             val opened = pending; val stream = pendingStream
