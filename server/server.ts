@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, writeFile, rename, unlink, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile, rename, unlink, stat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const MAX_OBJECT = 8 * 1024 * 1024 + 8192;
@@ -36,12 +36,28 @@ export async function createBackupServer(root: string, devices: Devices, quota =
   }
   const server = createServer({requestTimeout: 30000, headersTimeout: 10000, maxHeaderSize: 8192}, async (req, res) => {
     try {
-      const match = req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/(objects|trash)(?:\/([a-f0-9]{32}))?$/);
+      const match = req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/(objects|trash|snapshots)(?:\/([a-f0-9]{32}))?$/);
       if (!match) { reply(res, 404, {error:'not_found'}); return; }
       const [, device, collection, id] = match;
       if (!authorized(req, devices, device)) { reply(res, 401, {error:'unauthorized'}); return; }
       const dir = join(root, device); await mkdir(dir, {recursive:true});
       const trash = join(dir, '.trash'); await mkdir(trash, {recursive:true});
+      if (collection === 'snapshots') {
+        if (req.method !== 'GET' || id) { reply(res,405,{error:'method'}); return; }
+        const ids = await serialize(async () => {
+          const matches: string[] = [];
+          for (const name of (await readdir(dir)).filter(x=>ID.test(x)).sort()) {
+            const f = await open(join(dir,name),'r');
+            try {
+              const header = Buffer.alloc(4);
+              const result = await f.read(header,0,4,0);
+              if (result.bytesRead===4 && header.toString('ascii')==='ZT02') matches.push(name);
+            } finally { await f.close(); }
+          }
+          return matches;
+        });
+        reply(res,200,{objects:ids}); return;
+      }
       if (collection === 'trash') {
         if (req.method === 'GET' && !id) {
           reply(res, 200, {objects:(await readdir(trash)).filter(x=>ID.test(x)).sort()}); return;
@@ -71,7 +87,7 @@ export async function createBackupServer(root: string, devices: Devices, quota =
         if (req.headers['content-type'] !== 'application/octet-stream') { reply(res, 415, {error:'type'}); return; }
         let data: Buffer;
         try { data = await body(req); } catch { reply(res, 400, {error:'invalid_body'}); return; }
-        if (data.subarray(0,4).toString('ascii') !== 'ZT01') { reply(res, 400, {error:'format'}); return; }
+        if (!['ZT01','ZT02'].includes(data.subarray(0,4).toString('ascii'))) { reply(res, 400, {error:'format'}); return; }
         const code = await serialize(async () => {
           try { const existing = await readFile(path); return existing.equals(data) ? 200 : 409; }
           catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
