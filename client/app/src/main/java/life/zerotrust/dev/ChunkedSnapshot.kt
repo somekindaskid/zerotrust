@@ -89,7 +89,7 @@ object ChunkedSnapshot {
             Part(id,bytes.size)
         }
         val buf = ByteArray(64 * 1024)
-        val metadata = StringBuilder("Original names: UTF-8/base64url.\\n")
+        val metadata = StringBuilder("Original names: UTF-8/base64url.\n")
         var sourceBytes = 0L
         try {
             ZipOutputStream(sink).use { zip ->
@@ -97,7 +97,7 @@ object ChunkedSnapshot {
                     val rawName = source.name.toByteArray(Charsets.UTF_8)
                     require(rawName.size in 1..4096)
                     val safe = source.name.map { ch ->
-                        if(Character.isISOControl(ch) || ch in "\\\\/:*?\\\"<>|") '_' else ch
+                        if(Character.isISOControl(ch) || ch in "\\/:*?\"<>|") '_' else ch
                     }.joinToString("").trim().trimEnd('.').take(100).ifBlank { "file" }
                     val name = "files/" + (index+1).toString().padStart(4,'0') + "_" + safe
                     zip.putNextEntry(ZipEntry(name).apply { time = now.toEpochMilli() })
@@ -112,8 +112,8 @@ object ChunkedSnapshot {
                         }
                     }
                     zip.closeEntry()
-                    metadata.append(name).append('\\t')
-                        .append(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(rawName)).append('\\n')
+                    metadata.append(name).append('\t')
+                        .append(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(rawName)).append('\n')
                 }
                 zip.putNextEntry(ZipEntry("snapshot-info.txt").apply { time = now.toEpochMilli() })
                 zip.write(metadata.toString().toByteArray(Charsets.UTF_8))
