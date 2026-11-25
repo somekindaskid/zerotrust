@@ -18,7 +18,7 @@ import org.json.JSONObject
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
-    private lateinit var layout: LinearLayout
+    private lateinit var rootLayout: LinearLayout
     private lateinit var device: EditText
     private lateinit var token: EditText
     private lateinit var key: EditText
@@ -33,8 +33,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
-        setContentView(ScrollView(this).apply { addView(layout) })
+        rootLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
+        setContentView(ScrollView(this).apply { addView(rootLayout) })
         label("zerotrust / development").textSize = 26f
         label("Synthetic test files only. Local USB connection to the owner's Windows server. No automatic collection.")
         device = field("Device ID")
@@ -51,7 +51,7 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, checked ->
                 key.inputType = InputType.TYPE_CLASS_TEXT or if (checked) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
             }
-            layout.addView(this)
+            rootLayout.addView(this)
         }
         button("Save credentials on this phone") {
             val values = LocalSettings.Values(device.text.toString().trim(),token.text.toString().trim(),key.text.toString().trim())
@@ -95,15 +95,15 @@ class MainActivity : Activity() {
         status = label("Ready. Credentials stay in memory unless you explicitly save them.")
     }
 
-    private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,12,0,12); layout.addView(this) }
+    private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,12,0,12); rootLayout.addView(this) }
     private fun field(hintText: String, secret: Boolean = false) = EditText(this).apply {
         hint = hintText; setSingleLine(true); setSaveEnabled(false)
         inputType = InputType.TYPE_CLASS_TEXT or if(secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
-        layout.addView(this)
+        rootLayout.addView(this)
     }
     private fun button(title: String, action: () -> Unit) {
-        layout.addView(Button(this).apply {
+        rootLayout.addView(Button(this).apply {
             text = title; setOnClickListener {
                 if (busy || pending != null) status.text = "Finish the current action first"
                 else try { action() } catch (_: Exception) { status.text = "Check the required inputs and try again." }
