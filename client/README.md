@@ -1,6 +1,6 @@
 # Android development client
 
-Kotlin Android app (min SDK 26, compile/target SDK 35), no Google Play Services. Explicit system file picker; one file at a time up to 8 MiB. The app encrypts filename and contents before upload and restores only after authentication, to an owner-selected destination. Keys and credentials are session-only. Do not use real files.
+Kotlin Android app (min SDK 26, compile/target SDK 35), no Google Play Services. Explicit system file and folder pickers; individual files up to 8 MiB, manual snapshots up to 32 files and 7 MiB of source data. The app encrypts filename and contents before upload and restores only after authentication, to an owner-selected destination. Keys and credentials are session-only. Do not use real files.
 
 Build requirements: JDK 17, Android SDK 35 and Gradle 8.9. From this directory run gradle :app:assembleDebug. A Gradle wrapper and dependency verification remain pending. Debug APK output: app/build/outputs/apk/debug/app-debug.apk. No release build/signing configured; the main manifest disallows cleartext. Android SDK build and device testing are pending.
 
@@ -13,3 +13,9 @@ Test the pure Kotlin encryption core with kotlinc app/src/main/java/life/zerotru
 Use the explicit Save credentials, Load saved credentials and Clear local credentials actions to opt in to local Android Keystore-protected storage. Nothing is saved automatically; the recovery key must still be backed up independently. This is local encryption at rest, not a guarantee against an unlocked compromised device, and hardware-backed storage has not been verified. Deletion now moves an object into trash; list trash and recover a chosen ID to restore it. Trash counts toward the server quota. Automatic expiry and permanent purge are not implemented. 
 
 Run the JVM test through Gradle with `gradle :app:testDebugUnitTest`. Keystore and UI tests require an Android device or emulator and are pending.
+
+## Manual snapshots and folder selection
+
+Select one or several files using **Choose files**, or select a folder using **Choose a folder**. Folder contents are not enumerated until the owner presses **Create encrypted snapshot of selection** and confirms. Each snapshot is one ZIP archive encrypted with AES-256-GCM before upload. Bounds: 32 files, 7 MiB of original data, 8 folder levels and 128 total folder entries. The ZIP contains numbered, sanitized paths and an encrypted-with-the-archive manifest of original UTF-8/base64url names/relative paths. Restore a selected snapshot as a verified ZIP; automatic folder reconstruction is not implemented. No persistent file permissions or background collection.
+
+Use **Browse snapshot history** to list opaque snapshot IDs, then **Restore selected object** to save a verified archive. IDs are server-provided, not a trusted complete history. Snapshot creation time is inside the encrypted archive/name; the server learns that an object is a snapshot, but not its contents, filenames or manifest. Ordinary single-file objects remain backward compatible.
