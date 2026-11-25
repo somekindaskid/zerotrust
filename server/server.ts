@@ -36,11 +36,27 @@ export async function createBackupServer(root: string, devices: Devices, quota =
   }
   const server = createServer({requestTimeout: 30000, headersTimeout: 10000, maxHeaderSize: 8192}, async (req, res) => {
     try {
-      const match = req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/objects(?:\/([a-f0-9]{32}))?$/);
+      const match = req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/(objects|trash)(?:\/([a-f0-9]{32}))?$/);
       if (!match) { reply(res, 404, {error:'not_found'}); return; }
-      const [, device, id] = match;
+      const [, device, collection, id] = match;
       if (!authorized(req, devices, device)) { reply(res, 401, {error:'unauthorized'}); return; }
       const dir = join(root, device); await mkdir(dir, {recursive:true});
+      const trash = join(dir, '.trash'); await mkdir(trash, {recursive:true});
+      if (collection === 'trash') {
+        if (req.method === 'GET' && !id) {
+          reply(res, 200, {objects:(await readdir(trash)).filter(x=>ID.test(x)).sort()}); return;
+        }
+        if (req.method === 'POST' && id && req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0') { reply(res, 400, {error:'unexpected_body'}); return; }
+        if (req.method === 'POST' && id) {
+          const code = await serialize(async () => {
+            const target = join(dir,id);
+            try { await stat(target); return 409; } catch(e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+            await rename(join(trash,id),target); return 200;
+          });
+          reply(res, code, {ok:code===200}); return;
+        }
+        reply(res,405,{error:'method'}); return;
+      }
       if (req.method === 'GET' && !id) {
         const ids = (await readdir(dir)).filter(x => ID.test(x)).sort(); reply(res, 200, {objects:ids}); return;
       }
@@ -59,9 +75,12 @@ export async function createBackupServer(root: string, devices: Devices, quota =
         const code = await serialize(async () => {
           try { const existing = await readFile(path); return existing.equals(data) ? 200 : 409; }
           catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+          try { await stat(join(trash,id)); return 409; } catch(e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
           const names = (await readdir(dir)).filter(x => ID.test(x));
+          const deleted = (await readdir(trash)).filter(x => ID.test(x));
           let size = 0; for (const name of names) size += (await stat(join(dir,name))).size;
-          if (names.length >= 10000 || size + data.length > quota) return 507;
+          for (const name of deleted) size += (await stat(join(trash,name))).size;
+          if (names.length + deleted.length >= 10000 || size + data.length > quota) return 507;
           const tmp = join(dir, '.tmp-' + randomUUID());
           try { await writeFile(tmp, data, {flag:'wx', mode:0o600, flush:true}); await rename(tmp,path); }
           finally { await unlink(tmp).catch(() => {}); }
@@ -69,7 +88,14 @@ export async function createBackupServer(root: string, devices: Devices, quota =
         });
         reply(res, code, {ok:code < 300}); return;
       }
-      if (req.method === 'DELETE') { await serialize(() => unlink(path)); reply(res, 200, {ok:true}); return; }
+      if (req.method === 'DELETE') {
+        const code = await serialize(async () => {
+          const target = join(trash,id);
+          try { await stat(target); return 409; } catch(e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+          await rename(path,target); return 200;
+        });
+        reply(res, code, {ok:code===200}); return;
+      }
       reply(res, 405, {error:'method'});
     } catch (err) {
       if (!res.headersSent) reply(res, (err as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 500, {error:'request_failed'});
