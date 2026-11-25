@@ -47,7 +47,7 @@ class UploadQueue(private val root: File) {
 
     fun prepare(device: String, key: ByteArray, sources: List<ChunkedSnapshot.Source>,
                 baseline: ChunkedSnapshot.Manifest? = null, fetch: ((String)->ByteArray)? = null,
-                progress: (Int,Long)->Unit = { _,_ -> }) = locked {
+                endpoint: String = Endpoint.LOCAL, progress: (Int,Long)->Unit = { _,_ -> }) = locked {
         require(pattern.matches(device))
         check(!job.exists()) { "Resume or discard the existing queued snapshot first" }
         check(job.mkdir())
@@ -80,7 +80,7 @@ class UploadQueue(private val root: File) {
                 }
             })
             // The encrypted queue binding prevents accidental upload under a different device.
-            val binding = Vault.seal(key,id,"queued-device-v1",device.toByteArray(Charsets.US_ASCII))
+            val binding = Vault.seal(key,id,"queued-device-v1",(device+"\n"+Endpoint.normalize(endpoint,true)).toByteArray(Charsets.US_ASCII))
             try { atomic(File(job,"binding"),binding) } finally { binding.fill(0) }
             atomic(checkpoint,"0".toByteArray(Charsets.US_ASCII))
             atomic(ready,id.toByteArray(Charsets.US_ASCII))
@@ -93,13 +93,16 @@ class UploadQueue(private val root: File) {
     }
 
     fun resume(device: String,key: ByteArray, put: (String,ByteArray)->Unit,
-               progress: (Int,Long)->Unit = { _,_ -> }, paused: ()->Boolean = { false }, alreadyPresent: (String,ByteArray)->Boolean = { _,_ -> false }): String = locked {
+               progress: (Int,Long)->Unit = { _,_ -> }, paused: ()->Boolean = { false }, alreadyPresent: (String,ByteArray)->Boolean = { _,_ -> false }, endpoint: String = Endpoint.LOCAL): String = locked {
         require(pattern.matches(device))
         val id=read(ready,32).toString(Charsets.US_ASCII)
         require(pattern.matches(id))
         val binding=Vault.open(key,id,read(File(job,"binding"),8192))
         try {
-            require(binding.name=="queued-device-v1" && binding.data.contentEquals(device.toByteArray(Charsets.US_ASCII))) { "Queue belongs to another device" }
+            val origin=Endpoint.normalize(endpoint,true)
+            val expected=(device+"\n"+origin).toByteArray(Charsets.US_ASCII)
+            val legacy=origin==Endpoint.LOCAL && binding.data.contentEquals(device.toByteArray(Charsets.US_ASCII))
+            require(binding.name=="queued-device-v1" && (binding.data.contentEquals(expected)||legacy)) { "Queue belongs to another device or endpoint" }
         } finally { binding.data.fill(0) }
         val manifestBlob=read(blob(id),Vault.MAX_FILE+8192)
         try {
