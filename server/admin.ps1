@@ -109,10 +109,7 @@ function Selected-ActiveDevice {
     $row = $grid.SelectedRows[0]
     if ([string]$row.Cells[1].Value -ne 'Enrolled') { return $null }
     $id = [string]$row.Cells[0].Value
-    if ($id -notmatch '^[a-f0-9]{32}
-$form.Add_Shown({ Refresh-Storage })
-[void]$form.ShowDialog()
-) { return $null }
+    if ($id -cnotmatch '^[a-f0-9]{32}$') { return $null }
     return $id
 }
 function Invoke-DeviceChange([string]$Operation) {
