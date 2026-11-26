@@ -42,7 +42,7 @@ class UploadQueueTest {
             val completed=UploadQueue(root).resume(device,key,{ oid,blob ->
                 assertNotEquals(first,oid)
                 stored[oid]=blob.copyOf()
-            })
+            },alreadyPresent={ oid,blob -> stored[oid]?.contentEquals(blob)==true })
             assertEquals(id,completed)
             assertEquals(id,stored.keys.last())
             assertFalse(UploadQueue(root).exists())
@@ -50,6 +50,36 @@ class UploadQueueTest {
             val manifest=ChunkedSnapshot.decode(opened.data)
             assertTrue(manifest.parts.size>=3)
             assertEquals(manifest.parts.size+1,stored.size)
+        } finally { root.deleteRecursively() }
+    }
+    @Test fun missingAcknowledgedChunkIsReuploadedBeforeManifest() {
+        val root=Files.createTempDirectory("zt-queue-reconcile").toFile()
+        try {
+            val device=Vault.newId()
+            val key=Vault.key(Vault.newKey())
+            val original=ByteArray(5*1024*1024).also { Random(29).nextBytes(it) }
+            val source=ChunkedSnapshot.Source("fixture.bin") { ByteArrayInputStream(original) }
+            val queue=UploadQueue(root)
+            val manifestId=queue.prepare(device,key,listOf(source))
+            val stored=linkedMapOf<String,ByteArray>()
+            var attempts=0
+            assertTrue(runCatching {
+                queue.resume(device,key,{ id,blob ->
+                    if(++attempts==2) error("simulated interruption")
+                    stored[id]=blob.copyOf()
+                })
+            }.isFailure)
+            val lost=stored.keys.single()
+            stored.clear()
+            val sent=mutableListOf<String>()
+            queue.resume(device,key,{ id,blob -> sent.add(id); stored[id]=blob.copyOf() },
+                alreadyPresent={ id,blob -> stored[id]?.contentEquals(blob)==true })
+            assertEquals(lost,sent.first())
+            assertEquals(manifestId,sent.last())
+            val manifest=ChunkedSnapshot.decode(Vault.open(key,manifestId,stored.getValue(manifestId)).data)
+            val restored=java.io.ByteArrayOutputStream()
+            ChunkedSnapshot.restore(key,manifest,{ id -> stored.getValue(id).copyOf() },restored)
+            assertEquals(manifest.bytes,restored.size().toLong())
         } finally { root.deleteRecursively() }
     }
     @Test fun discardIsExplicitAndIncompleteQueueCannotResume() {
