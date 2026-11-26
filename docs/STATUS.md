@@ -67,3 +67,9 @@ Added three-step server verification, recovery-key entry/generation with separat
 ## Windows dashboard visual refresh
 
 Restyled the existing local read-only Windows Forms dashboard to match the Android charcoal/lavender design, with a responsive grid, enrolled/revoked counts and scan timestamp. No remote listener, credential display or new dependencies. Windows visual/runtime validation pending; installer and interactive device management remain outstanding. Existing CLI remains the operator interface.
+
+## Operator tools and development update verification
+
+Local Windows dashboard now invokes existing locked CLI for confirmed enrolment, access-token rotation and revocation. Credential output is displayed only in a local dialog; no content keys are requested. Installer copies an explicit allowlist into a new per-user directory without overwriting existing installations or migrating backups. Launcher retains loopback-only server and requires explicit invocation. CI parses scripts and exercises install/refusal to overwrite.
+
+Optional persistently signed APK job now requires the expected signing-certificate SHA-256 in the protected environment and checks the actual APK signer. No key has been provisioned by this change. Android Settings now offers explicit selection of an independently trusted Ed25519 public key, signed release manifest and local APK, then verifies manifest signature, digest, size, package and increasing version. Ed25519 platform support is required and fails closed when unavailable. Synthetic JVM rejection tests added. This is local verification only, not a trusted online channel or an installer handoff. No automatic backup, remote listener, or protocol change. New builds and physical Windows/Android testing are unverified at commit time.
