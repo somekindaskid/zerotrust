@@ -93,7 +93,7 @@ class UploadQueue(private val root: File) {
     }
 
     fun resume(device: String,key: ByteArray, put: (String,ByteArray)->Unit,
-               progress: (Int,Long)->Unit = { _,_ -> }, paused: ()->Boolean = { false }, alreadyPresent: (String,ByteArray)->Boolean = { _,_ -> false }, endpoint: String = Endpoint.LOCAL): String = locked {
+               progress: (Int,Long)->Unit = { _,_ -> }, paused: ()->Boolean = { false }, alreadyPresent: (String,ByteArray)->Boolean = { _,_ -> false }, endpoint: String = Endpoint.LOCAL, totals: (Int,Long)->Unit = { _,_ -> }): String = locked {
         require(pattern.matches(device))
         val id=read(ready,32).toString(Charsets.US_ASCII)
         require(pattern.matches(id))
@@ -114,9 +114,12 @@ class UploadQueue(private val root: File) {
             } finally { opened.data.fill(0) }
             val next=read(checkpoint,16).toString(Charsets.US_ASCII).toInt()
             require(next in 0..manifest.parts.size)
-            var sent=manifest.parts.take(next).sumOf { it.bytes.toLong() }
-            progress(next,sent)
-            for(i in next until manifest.parts.size) {
+            // An acknowledgement is not proof the server still holds the object.
+            // Reconcile every previously acknowledged chunk before publishing a manifest.
+            totals(manifest.parts.size,manifest.bytes)
+            var sent=0L
+            progress(0,sent)
+            for(i in manifest.parts.indices) {
                 if(paused() || Thread.currentThread().isInterrupted) throw InterruptedException("Upload paused")
                 val part=manifest.parts[i]
                 val data=read(blob(part.id),Vault.MAX_FILE+8192)
@@ -126,10 +129,11 @@ class UploadQueue(private val root: File) {
                     try {
                         require(validated.name==ChunkedSnapshot.CHUNK_NAME && validated.data.size==part.bytes)
                     } finally { validated.data.fill(0) }
-                    if(!File(job,"reuse-"+part.id).isFile || !alreadyPresent(part.id,data)) put(part.id,data)
+                    val shouldCheck = i < next || File(job,"reuse-"+part.id).isFile
+                    if(!shouldCheck || !alreadyPresent(part.id,data)) put(part.id,data)
                 } finally { data.fill(0) }
                 // If the process dies before the checkpoint, resend identical ciphertext.
-                atomic(checkpoint,(i+1).toString().toByteArray(Charsets.US_ASCII))
+                if(i>=next) atomic(checkpoint,(i+1).toString().toByteArray(Charsets.US_ASCII))
                 sent+=part.bytes; progress(i+1,sent)
             }
             if(paused() || Thread.currentThread().isInterrupted) throw InterruptedException("Upload paused")
