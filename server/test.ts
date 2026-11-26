@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes, createHash} from 'node:crypto';
 import {createBackupServer} from './server.ts';
-test('authenticated ciphertext storage, isolation, retry, delete', async () => {
+test('authenticated ciphertext storage, isolation, retry, recoverable deletion', async () => {
   const root = await mkdtemp(join(tmpdir(),'zt-'));
   const a = randomBytes(16).toString('hex'), b = randomBytes(16).toString('hex');
   const token = randomBytes(32).toString('base64url');
@@ -27,7 +27,39 @@ test('authenticated ciphertext storage, isolation, retry, delete', async () => {
     assert.deepEqual(await readFile(join(root,a,id)),data);
     assert.deepEqual(Buffer.from(await (await fetch(url,{headers})).arrayBuffer()),data);
     assert.deepEqual(await (await fetch(base+a+'/objects',{headers})).json(),{objects:[id]});
+    const snapshotId = randomBytes(16).toString('hex');
+    const snapshotUrl = base+a+'/objects/'+snapshotId;
+    const snapshot = Buffer.concat([Buffer.from('ZT02'),randomBytes(64)]);
+    assert.equal((await fetch(snapshotUrl,{method:'PUT',headers,body:snapshot})).status,201);
+    assert.deepEqual(await (await fetch(base+a+'/snapshots',{headers})).json(),{objects:[snapshotId]});
+    assert.equal((await fetch(base+b+'/snapshots',{headers})).status,401);
+    assert.equal((await fetch(snapshotUrl,{method:'DELETE',headers})).status,200);
+    assert.deepEqual(await (await fetch(base+a+'/snapshots',{headers})).json(),{objects:[]});
+    assert.equal((await fetch(base+a+'/trash/'+snapshotId,{method:'POST',headers})).status,200);
     assert.equal((await fetch(url,{method:'DELETE',headers})).status,200);
     assert.equal((await fetch(url,{headers})).status,404);
+    const chunkId = randomBytes(16).toString('hex');
+    const manifestId = randomBytes(16).toString('hex');
+    const chunkUrl=base+a+'/objects/'+chunkId;
+    const manifestUrl=base+a+'/objects/'+manifestId;
+    const chunk=Buffer.concat([Buffer.from('ZT03'),randomBytes(64)]);
+    const manifest=Buffer.concat([Buffer.from('ZT04'),randomBytes(64)]);
+    assert.equal((await fetch(chunkUrl,{method:'PUT',headers,body:chunk})).status,201);
+    assert.equal((await fetch(chunkUrl,{method:'PUT',headers,body:chunk})).status,200);
+    assert.deepEqual(await (await fetch(base+a+'/snapshots',{headers})).json(),{objects:[snapshotId]});
+    assert.equal((await fetch(manifestUrl,{method:'PUT',headers,body:manifest})).status,201);
+    assert.deepEqual(await (await fetch(base+a+'/snapshots',{headers})).json(),{objects:[manifestId,snapshotId].sort()});
+    assert.deepEqual(await (await fetch(base+a+'/objects',{headers})).json(),{objects:[manifestId,snapshotId].sort()});
+    assert.deepEqual(Buffer.from(await (await fetch(chunkUrl,{headers})).arrayBuffer()),chunk);
+    assert.equal((await fetch(base+b+'/objects/'+chunkId,{headers})).status,401);
+    assert.equal((await fetch(chunkUrl,{method:'DELETE',headers})).status,409);
+    assert.deepEqual(Buffer.from(await (await fetch(chunkUrl,{headers})).arrayBuffer()),chunk);
+    const trash = base+a+'/trash';
+    assert.deepEqual(await (await fetch(trash,{headers})).json(),{objects:[id]});
+    assert.equal((await fetch(base+b+'/trash/'+id,{method:'POST',headers})).status,401);
+    assert.equal((await fetch(url,{method:'PUT',headers,body:data})).status,409);
+    assert.equal((await fetch(trash+'/'+id,{method:'POST',headers})).status,200);
+    assert.deepEqual(Buffer.from(await (await fetch(url,{headers})).arrayBuffer()),data);
+    assert.deepEqual(await (await fetch(trash,{headers})).json(),{objects:[]});
   } finally {await new Promise<void>(resolve=>server.close(()=>resolve())); await rm(root,{recursive:true,force:true});}
 });
