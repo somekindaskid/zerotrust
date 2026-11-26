@@ -138,7 +138,7 @@ class MainActivity : Activity() {
         }
         shell.addView(status)
         activityProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate=true; indeterminateTintList=ColorStateList.valueOf(accent); visibility=View.GONE
+            isIndeterminate=true; indeterminateTintList=ColorStateList.valueOf(accent); progressTintList=ColorStateList.valueOf(accent); visibility=View.GONE
         }
         shell.addView(activityProgress,LinearLayout.LayoutParams(-1,dp(4)))
         tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; setBackgroundColor(surface); setPadding(dp(6),dp(4),dp(6),dp(4)) }
@@ -514,20 +514,29 @@ class MainActivity : Activity() {
         }
         throw requireNotNull(failure)
     }
-    private fun progress(prefix: String, chunks: Int, bytes: Long) {
+    private fun progress(prefix: String, chunks: Int, bytes: Long, total:Long=0) {
         runOnUiThread {
-            if(!isDestroyed && !isFinishing) status.text = "$prefix: $chunks chunks, ${bytes / (1024*1024)} MiB"
+            if(isDestroyed || isFinishing) return@runOnUiThread
+            if(total>0) {
+                val percent=(bytes.coerceIn(0,total)*100/total).toInt()
+                activityProgress.isIndeterminate=false
+                activityProgress.progress=percent
+                status.text="$prefix: $percent% · $chunks chunks · ${bytes / (1024*1024)} of ${total / (1024*1024)} MiB"
+            } else {
+                activityProgress.isIndeterminate=true
+                status.text="$prefix: $chunks chunks, ${bytes / (1024*1024)} MiB"
+            }
         }
     }
     private fun <T> task(job: () -> T, done: (T) -> Unit, discard: (T) -> Unit = {}) {
-        busy = true; status.text = "Working…"; activityProgress.visibility=View.VISIBLE
+        busy = true; status.text = "Working…"; activityProgress.progress=0; activityProgress.isIndeterminate=true; activityProgress.visibility=View.VISIBLE
         worker.execute {
             val result = runCatching(job)
             runOnUiThread {
                 busy = false; uploading = false; activityProgress.visibility=View.GONE
                 if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
                 homeQueue.text=if(queue().exists()) "Pending backup • resume or discard" else "No pending backup"
-                result.onSuccess(done).onFailure { status.text = "Operation paused or failed. Resume an existing queued snapshot or check connection, credentials, key and quota. If restoring, check for an incomplete destination file." }
+                result.onSuccess(done).onFailure { status.text = if(it is InterruptedException) "Operation paused. Resume your pending backup when ready." else "Operation failed. Check connection, credentials, key and quota. If restoring, check for an incomplete destination file." }
             }
         }
     }
@@ -618,8 +627,10 @@ class MainActivity : Activity() {
                 }
                 val fetch: ((String)->ByteArray)? = if(baseline == null) null else { id -> retry { request(c,"GET",id) } }
                 q.prepare(c.device,k,input,baseline,fetch,c.endpoint) { chunks, bytes -> progress("Preparing encrypted queue",chunks,bytes) }
+                var total=0L
                 q.resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
-                    { chunks, bytes -> progress("Uploading",chunks,bytes) }, { pauseRequested }, { id, bytes -> remoteMatches(c,id,bytes) },c.endpoint)
+                    { chunks, bytes -> progress("Checking / uploading",chunks,bytes,total) }, { pauseRequested }, { id, bytes -> remoteMatches(c,id,bytes) },c.endpoint,
+                    totals={ _,bytes -> total=bytes })
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Backup complete"; homeLast.text="Completed in this session" })
     }
@@ -635,8 +646,10 @@ class MainActivity : Activity() {
         pauseRequested = false; uploading = true
         task({
             try {
+                var total=0L
                 queue().resume(c.device,k,{ id, blob -> retry { request(c,"PUT",id,blob); Unit } },
-                    { chunks, bytes -> progress("Resuming",chunks,bytes) },{ pauseRequested },{ id, bytes -> remoteMatches(c,id,bytes) },c.endpoint)
+                    { chunks, bytes -> progress("Checking / resuming",chunks,bytes,total) },{ pauseRequested },{ id, bytes -> remoteMatches(c,id,bytes) },c.endpoint,
+                    totals={ _,bytes -> total=bytes })
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Backup complete"; homeLast.text="Completed in this session" })
     }
@@ -805,7 +818,7 @@ class MainActivity : Activity() {
                     requireNotNull(contentResolver.openOutputStream(uri,"w")).use { out ->
                         if(stream != null) ChunkedSnapshot.restore(stream.key,stream.manifest,{ id ->
                             retry { request(stream.connection,"GET",id) }
-                        },out,{ chunks, bytes -> progress("Restoring",chunks,bytes) })
+                        },out,{ chunks, bytes -> progress("Restoring",chunks,bytes,stream.manifest.bytes) })
                         else out.write(requireNotNull(opened).data)
                     }
                 } catch(e: Exception) {
