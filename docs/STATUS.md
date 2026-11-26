@@ -63,3 +63,7 @@ Added charcoal/lavender native Android controls, bottom navigation, Home dashboa
 ## Guided onboarding
 
 Added three-step server verification, recovery-key entry/generation with separate-copy acknowledgement, and optional Keystore-backed credential save. First-run and repeat setup supported. Server credentials are not committed to the main UI until setup finishes. Existing backup protocol unchanged. CI and device validation pending; no claim of successful physical-device testing. Persistent APK signing remains optional and requires operator-provisioned secrets; signed online update trust anchor remains undecided.
+
+## Windows dashboard visual refresh
+
+Restyled the existing local read-only Windows Forms dashboard to match the Android charcoal/lavender design, with a responsive grid, enrolled/revoked counts and scan timestamp. No remote listener, credential display or new dependencies. Windows visual/runtime validation pending; installer and interactive device management remain outstanding. Existing CLI remains the operator interface.
