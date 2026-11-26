@@ -104,6 +104,8 @@ class MainActivity : Activity() {
     private lateinit var selection: TextView
     private var selected: List<Uri> = emptyList()
     private var selectedFolder: Uri? = null
+    private var updatePublicKey: Uri? = null
+    private var updateManifest: Uri? = null
     private data class SourceFile(val uri: Uri, val path: String)
     private var pending: Vault.Opened? = null
     private data class PendingStream(val manifest: ChunkedSnapshot.Manifest, val connection: Connection, val key: ByteArray)
@@ -276,7 +278,18 @@ class MainActivity : Activity() {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }, 23)
         }
-        label("In-app installation and trusted online update checks remain disabled.")
+        heading("Verified development updates")
+        label("Verify a local release manifest and APK using a trusted release public key obtained separately from the download. No online update checks or automatic installation.")
+        button("Verify signed update",true) {
+            AlertDialog.Builder(this).setTitle("Choose your trusted release key")
+                .setMessage("Use a public key you already trust, obtained independently of the APK and manifest. A key supplied by the same untrusted download is not a trust anchor. This verifies a local development artifact only.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Choose key") { _,_ ->
+                    updatePublicKey=null; updateManifest=null
+                    pickUpdateDocument(24,"*/*")
+                }.show()
+        }
+        label("Installation remains manual. Android must also verify the APK signature during installation.")
         // Settings is built before Backups so credential fields are always initialized.
         val settingsPage=pages.getChildAt(1)
         pages.removeViewAt(1); pages.addView(settingsPage)
@@ -286,6 +299,16 @@ class MainActivity : Activity() {
         for(i in 0 until tabs.childCount) tabs.getChildAt(i).setOnClickListener { showPage(i) }
         showPage(0)
         if(!getPreferences(MODE_PRIVATE).getBoolean("setup_complete",false)) startSetup()
+    }
+
+    private fun pickUpdateDocument(code:Int,mime:String) {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type=mime; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            },code)
+        } catch(_:Exception) {
+            updatePublicKey=null; updateManifest=null; status.text="Could not open document picker"
+        }
     }
 
     private fun setupInput(hintText:String,secret:Boolean=false)=EditText(this).apply {
@@ -727,6 +750,41 @@ class MainActivity : Activity() {
             selected = emptyList()
             selectedFolder = if(resultCode == RESULT_OK) data?.data?.takeIf { DocumentsContract.isTreeUri(it) } else null
             selection.text = if(selectedFolder == null) "No folder selected" else "Folder selected; not yet read or uploaded"
+        }
+        if(requestCode in 24..26) {
+            val uri=data?.data
+            if(resultCode!=RESULT_OK || uri==null || busy) {
+                updatePublicKey=null; updateManifest=null
+                status.text="Update verification cancelled"; return
+            }
+            when(requestCode) {
+                24 -> {
+                    updatePublicKey=uri
+                    status.text="Select the signed release manifest"
+                    pickUpdateDocument(25,"*/*")
+                }
+                25 -> {
+                    if(updatePublicKey==null) { status.text="Restart signed update verification"; return }
+                    updateManifest=uri
+                    status.text="Select the APK to verify"
+                    pickUpdateDocument(26,"application/vnd.android.package-archive")
+                }
+                26 -> {
+                    val publicKey=updatePublicKey; val manifest=updateManifest
+                    updatePublicKey=null; updateManifest=null
+                    if(publicKey==null || manifest==null) { status.text="Restart signed update verification"; return }
+                    task({
+                        val proof=UpdateCheck.loadProof(this,manifest,publicKey)
+                        UpdateCheck.check(this,uri,proof)
+                    },{ version ->
+                        status.text="Signed manifest and APK checks passed. Version code $version"
+                        AlertDialog.Builder(this).setTitle("Update verified")
+                            .setMessage("Release signature, exact APK digest, package name, signer metadata and newer version code passed. Install only the same verified artifact using Android's package installer. No update has been installed.")
+                            .setPositiveButton("OK",null).show()
+                    })
+                }
+            }
+            return
         }
         if(requestCode == 23 && resultCode == RESULT_OK) {
             val uri=data?.data ?: return
