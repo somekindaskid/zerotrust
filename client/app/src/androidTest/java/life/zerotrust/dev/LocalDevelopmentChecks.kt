@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
+import android.widget.TextView
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
@@ -19,7 +21,8 @@ class LocalDevelopmentChecks : Instrumentation() {
         try {
             checkPairing()
             checkFolder()
-            report.putString("stream","\nPASS: local credential persistence, explicit forget, archive contents, unsafe names and size bounds\n")
+            checkAdaptiveLayout()
+            report.putString("stream","\nPASS: local credential persistence, explicit forget, archive contents, unsafe names, size bounds and adaptive layout\n")
             finish(Activity.RESULT_OK,report)
         } catch (_: Throwable) {
             report.putString("stream","\nFAIL: development check failed; use a disposable unpaired debug install\n")
@@ -39,6 +42,37 @@ class LocalDevelopmentChecks : Instrumentation() {
             reopened.forget()
             check(PairingStore(targetContext).load()==null)
         } finally { first.forget() }
+    }
+    private fun checkAdaptiveLayout() {
+        check(WindowLayout.columns(719)==1)
+        check(WindowLayout.columns(720)==2)
+        check(WindowLayout.mode(1199)=="Tablet")
+        check(WindowLayout.mode(1200)=="Desktop")
+        var failure: Throwable? = null
+        runOnMainSync {
+            try {
+                val grid = AdaptivePanels(targetContext)
+                val first = TextView(targetContext).apply { text="First" }
+                val second = TextView(targetContext).apply { text="Second" }
+                grid.addView(first); grid.addView(second)
+                fun resize(dp: Int) {
+                    val px = (dp*targetContext.resources.displayMetrics.density+.5f).toInt()
+                    grid.measure(View.MeasureSpec.makeMeasureSpec(px,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+                    grid.layout(0,0,grid.measuredWidth,grid.measuredHeight)
+                }
+                resize(360)
+                check(second.top >= first.bottom)
+                resize(900)
+                check(second.top==first.top && (first.right<=second.left || second.right<=first.left))
+                resize(1400)
+                check(second.top==first.top)
+                resize(360)
+                check(grid.getChildAt(0)===first && grid.getChildAt(1)===second)
+                check(second.top>=first.bottom && first.text=="First")
+            } catch (e: Throwable) { failure=e }
+        }
+        failure?.let { throw it }
     }
     private fun checkFolder() {
         val uri = Uri.parse("content://test.invalid/fixture")
