@@ -31,3 +31,46 @@ test('authenticated ciphertext storage, isolation, retry, delete', async () => {
     assert.equal((await fetch(url,{headers})).status,404);
   } finally {await new Promise<void>(resolve=>server.close(()=>resolve())); await rm(root,{recursive:true,force:true});}
 });
+
+test('quota, persistence, concurrent retries and two enrolled device isolation', async () => {
+  const root = await mkdtemp(join(tmpdir(),'zt-reliability-'));
+  const a = randomBytes(16).toString('hex'), b = randomBytes(16).toString('hex');
+  const ta = randomBytes(32).toString('base64url'), tb = randomBytes(32).toString('base64url');
+  const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+  const devices = {[a]:hash(ta),[b]:hash(tb)};
+  const headers = (token: string) => ({Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'});
+  const quota = 8 * 1024 * 1024 + 8192;
+  const data = Buffer.concat([Buffer.from('ZT01'), Buffer.alloc(quota-4,17)]);
+  const other = Buffer.concat([Buffer.from('ZT01'), Buffer.alloc(64,23)]);
+  const id = randomBytes(16).toString('hex'), next = randomBytes(16).toString('hex');
+  let server = await createBackupServer(root,devices,quota);
+  async function listen() {
+    await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
+    const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+    return 'http://127.0.0.1:'+addr.port+'/v1/devices/';
+  }
+  async function close() {
+    await new Promise<void>((resolve,reject) => server.close(err=>err?reject(err):resolve()));
+  }
+  try {
+    let base = await listen();
+    let url = base+a+'/objects/'+id;
+    const upload = () => fetch(url,{method:'PUT',headers:headers(ta),body:data});
+    const responses = await Promise.all([upload(),upload()]);
+    assert.deepEqual(responses.map(r=>r.status).sort(),[200,201]);
+    assert.equal((await fetch(base+a+'/objects/'+next,{method:'PUT',headers:headers(ta),body:other})).status,507);
+    assert.equal((await fetch(url,{headers:headers(tb)})).status,401);
+    assert.equal((await fetch(base+b+'/objects/'+id,{headers:headers(tb)})).status,404);
+    assert.equal((await fetch(base+b+'/objects/'+id,{method:'PUT',headers:headers(tb),body:other})).status,201);
+    await close();
+    server = await createBackupServer(root,devices,quota);
+    base = await listen(); url = base+a+'/objects/'+id;
+    assert.deepEqual(Buffer.from(await (await fetch(url,{headers:headers(ta)})).arrayBuffer()),data);
+    assert.deepEqual(Buffer.from(await (await fetch(base+b+'/objects/'+id,{headers:headers(tb)})).arrayBuffer()),other);
+    assert.equal((await fetch(url,{method:'DELETE',headers:headers(ta)})).status,200);
+    assert.equal((await fetch(base+a+'/objects/'+next,{method:'PUT',headers:headers(ta),body:other})).status,201);
+  } finally {
+    if(server.listening) await close();
+    await rm(root,{recursive:true,force:true});
+  }
+});
