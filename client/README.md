@@ -7,3 +7,5 @@ Build requirements: JDK 17, Android SDK 35 and Gradle 8.9. From this directory r
 Start Windows development server, then use a developer-owned Android test device with USB debugging and adb reverse tcp:8787 tcp:8787 (or a test emulator). Install the debug APK via Android Studio or adb install app/build/outputs/apk/debug/app-debug.apk. Manually enter generated device ID and token, create and privately retain a separate recovery key, select a synthetic file and explicitly back it up. Use object list and restore to a chosen destination, then compare to the synthetic source.
 
 Test the pure Kotlin encryption core with kotlinc app/src/main/java/life/zerotrust/dev/Vault.kt tests/VaultTest.kt -include-runtime -d vault-test.jar then java -jar vault-test.jar. See ../docs/DEV-PROTOCOL.md for limitations. Disable USB debugging when finished.
+
+The review branch groups the Android screen into Connection, Recovery, Backup and Restore & manage, with a visible operation status and disabled inputs during work. Visual and accessibility checks on a real device remain pending.
