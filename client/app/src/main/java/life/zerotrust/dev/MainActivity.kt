@@ -26,7 +26,7 @@ class MainActivity : Activity() {
     private lateinit var objectId: EditText
     private lateinit var status: TextView
     private lateinit var selection: TextView
-    private var selected: Uri? = null
+    private var selected: List<Uri> = emptyList()
     private var pending: Vault.Opened? = null
     private var busy = false
     private data class Connection(val device: String, val token: String)
@@ -55,12 +55,12 @@ class MainActivity : Activity() {
             layout.addView(this)
         }
         selection = label("No file selected")
-        button("Choose a file") {
+        button("Choose files (up to 20)") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }, 10)
         }
-        button("Encrypt and back up selected file") { backup() }
+        button("Encrypt and back up selected files") { backup() }
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
@@ -142,20 +142,35 @@ class MainActivity : Activity() {
             if(it.moveToFirst()) it.getString(0) else null
         } ?: "backup-file"
     }
+    private data class BackupResult(val ids: List<String>, val failed: Int)
     private fun backup() {
-        val uri = requireNotNull(selected); val c = connection()
+        val uris = selected.toList(); require(uris.isNotEmpty() && uris.size <= 20)
+        val c = connection()
         val k = Vault.key(key.text.toString().trim())
         task({
+            val ids = mutableListOf<String>()
+            var failed = 0
             try {
-                val id = Vault.newId()
-                val name = displayName(uri)
-                val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { readBounded(it,Vault.MAX_FILE) }
-                try {
-                    val payload = Vault.seal(k,id,name,bytes)
-                    try { upload(c,id,payload); id } finally { payload.fill(0) }
-                } finally { bytes.fill(0) }
+                for (uri in uris) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    try {
+                        val id = Vault.newId()
+                        val name = displayName(uri)
+                        val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { readBounded(it,Vault.MAX_FILE) }
+                        try {
+                            val payload = Vault.seal(k,id,name,bytes)
+                            try { upload(c,id,payload); ids.add(id) } finally { payload.fill(0) }
+                        } finally { bytes.fill(0) }
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt(); throw e
+                    } catch (_: Exception) { failed++ }
+                }
+                BackupResult(ids,failed)
             } finally { k.fill(0) }
-        }, { id -> objectId.setText(id); status.text = "Encrypted backup saved. Object: " + id })
+        }, { result ->
+            result.ids.lastOrNull()?.let { objectId.setText(it) }
+            status.text = "${result.ids.size} of ${uris.size} encrypted backups confirmed. ${result.failed} unconfirmed; list objects before retrying."
+        })
     }
     private fun listObjects() {
         val c = connection()
@@ -192,8 +207,18 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode == 10 && resultCode == RESULT_OK) {
-            selected = data?.data
-            selection.text = if(selected != null) "File selected (not yet uploaded)" else "No file selected"
+            val clip = data?.clipData
+            val count = clip?.itemCount ?: if (data?.data != null) 1 else 0
+            selected = when {
+                count > 20 -> emptyList()
+                clip != null -> (0 until count).map { clip.getItemAt(it).uri }.filterNotNull().distinct()
+                else -> listOfNotNull(data?.data)
+            }
+            selection.text = when {
+                count > 20 -> "Select no more than 20 files. Nothing was queued."
+                selected.isEmpty() -> "No file selected"
+                else -> "${selected.size} files selected (not yet uploaded)"
+            }
         }
         if(requestCode == 11) {
             val opened = pending ?: return; pending = null
