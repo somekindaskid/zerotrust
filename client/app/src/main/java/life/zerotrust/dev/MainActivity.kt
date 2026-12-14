@@ -55,9 +55,9 @@ class MainActivity : Activity() {
         layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20),dp(20),dp(20),dp(28))
-            setBackgroundColor(background)
+            setBackgroundColor(this@MainActivity.background)
         }
-        setContentView(ScrollView(this).apply { isFillViewport = true; setBackgroundColor(background); addView(layout) })
+        setContentView(ScrollView(this).apply { isFillViewport = true; setBackgroundColor(this@MainActivity.background); addView(layout) })
         section = layout
         label("zerotrust").apply { textSize = 34f; typeface = Typeface.DEFAULT_BOLD }
         label("LOCAL DEVELOPMENT  /  0.1").apply { textSize = 12f; setTextColor(muted) }
