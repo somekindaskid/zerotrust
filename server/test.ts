@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes, createHash} from 'node:crypto';
 import {createBackupServer} from './server.ts';
+import {createAdminServer} from './admin.ts';
+import {mkdir,writeFile} from 'node:fs/promises';
 test('authenticated ciphertext storage, isolation, retry, delete', async () => {
   const root = await mkdtemp(join(tmpdir(),'zt-'));
   const a = randomBytes(16).toString('hex'), b = randomBytes(16).toString('hex');
@@ -71,6 +73,34 @@ test('quota, persistence, concurrent retries and two enrolled device isolation',
     assert.equal((await fetch(base+a+'/objects/'+next,{method:'PUT',headers:headers(ta),body:other})).status,201);
   } finally {
     if(server.listening) await close();
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
+test('local dashboard requires separate authentication and reveals metadata only', async () => {
+  const root=await mkdtemp(join(tmpdir(),'zt-admin-'));
+  const id=randomBytes(16).toString('hex'), object=randomBytes(16).toString('hex');
+  const password=randomBytes(32).toString('base64url'), hash=randomBytes(32).toString('hex');
+  const synthetic=Buffer.from('ZT01-private-test-fixture');
+  await mkdir(join(root,id));await writeFile(join(root,id,object),synthetic);
+  const admin=createAdminServer(root,{[id]:hash},password,()=>true);
+  try {
+    await new Promise<void>(ok=>admin.listen(0,'127.0.0.1',ok));
+    const addr=admin.address();assert.ok(addr && typeof addr!=='string');
+    const url='http://127.0.0.1:'+addr.port+'/';
+    const auth='Basic '+Buffer.from('operator:'+password).toString('base64');
+    assert.equal((await fetch(url)).status,401);
+    assert.equal((await fetch(url,{headers:{Authorization:'Bearer '+password}})).status,401);
+    assert.equal((await fetch(url,{headers:{Authorization:auth,Origin:'https://example.invalid'}})).status,403);
+    assert.equal((await fetch(url,{headers:{Authorization:auth,'Sec-Fetch-Site':'cross-site'}})).status,403);
+    assert.equal((await fetch(url,{method:'POST',headers:{Authorization:auth}})).status,404);
+    const response=await fetch(url,{headers:{Authorization:auth}});
+    assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
+    const html=await response.text();
+    assert.ok(html.includes(id)&&html.includes('Online'));
+    for(const secret of [password,hash,object,synthetic.toString()]) assert.ok(!html.includes(secret));
+  } finally {
+    if(admin.listening) await new Promise<void>(ok=>admin.close(()=>ok()));
     await rm(root,{recursive:true,force:true});
   }
 });
