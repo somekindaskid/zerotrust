@@ -22,11 +22,18 @@ jobs:
         working-directory: server
         run: npm test
 
+      - name: Validate native Windows GUI script syntax
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path server/zerotrust-gui.ps1).Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
       - name: Package Windows development server
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path out -Force | Out-Null
-          Compress-Archive -Path server/package.json,server/server.ts,server/cli.ts,server/README.md -DestinationPath out/zerotrust-windows.zip -Force
+          Compress-Archive -Path server/package.json,server/server.ts,server/cli.ts,server/admin.ts,server/zerotrust-gui.ps1,server/zerotrust-gui.cmd,server/README.md -DestinationPath out/zerotrust-windows.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: zerotrust-development-windows
@@ -46,15 +53,34 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Install Android SDK platform
-        run: sdkmanager "platforms;android-35"
+      - name: Locate runner Android SDK and install required packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$(dirname "$manager")" >> "$GITHUB_PATH"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
       - name: Build development APK
         working-directory: client
-        run: gradle --no-daemon :app:assembleDebug
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: zerotrust-development-apk
           path: client/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zerotrust-development-android-checks
+          path: client/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
           retention-days: 7
 

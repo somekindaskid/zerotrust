@@ -2,6 +2,9 @@ import {mkdir, readFile, writeFile, rename, unlink, readdir, stat} from 'node:fs
 import {join, resolve} from 'node:path';
 import {randomBytes, createHash, randomUUID} from 'node:crypto';
 import {createBackupServer} from './server.ts';
+import {createAdminServer} from './admin.ts';
+import type {Server} from 'node:http';
+import {createInterface} from 'node:readline';
 
 const root = resolve(process.env.ZT_DATA_DIR || './storage');
 const config = join(root, 'devices.json');
@@ -47,15 +50,41 @@ async function main() {
     } else if (cmd === 'start') {
       if (!Object.keys(devices).length) throw new Error('Create a development device first');
       const server = await createBackupServer(data, devices);
-      await new Promise<void>((ok,fail)=>{
-        server.once('error',fail);
-        server.listen(8787,'127.0.0.1',()=>{
-          server.removeListener('error',fail);
-          console.log('zerotrust development API listening only on 127.0.0.1:8787');
-          const close=()=>server.close(()=>ok());
-          process.once('SIGINT',close); process.once('SIGTERM',close);
-        });
+      const password = randomBytes(32).toString('base64url');
+      const admin = createAdminServer(data,devices,password,()=>server.listening);
+      const listen = (s:Server,port:number) => new Promise<void>((ok,fail)=>{
+        s.once('error',fail);
+        s.listen(port,'127.0.0.1',()=>{s.removeListener('error',fail);ok();});
       });
+      const close = (s:Server) => new Promise<void>(ok=>{
+        if(!s.listening){ok();return;}
+        s.close(()=>ok());
+      });
+      let stop: (()=>void) | undefined;
+      let input: ReturnType<typeof createInterface> | undefined;
+      try {
+        await listen(server,8787);
+        await listen(admin,8788);
+        console.log('zerotrust development API listening only on 127.0.0.1:8787');
+        console.log('Local dashboard: http://127.0.0.1:8788/');
+        console.log('Dashboard username: operator');
+        console.log('Session dashboard password: '+password);
+        console.log('Keep this password private. It changes on each start.');
+        await new Promise<void>((ok,fail)=>{
+          stop=ok;
+          process.once('SIGINT',ok);process.once('SIGTERM',ok);
+          if (process.argv.includes('--gui')) {
+            input = createInterface({input:process.stdin,terminal:false});
+            input.on('line',line=>{if(line.trim()==='stop')ok();});
+            input.once('close',ok);
+          }
+          server.once('error',fail);admin.once('error',fail);
+        });
+      } finally {
+        input?.close();
+        if(stop){process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);}
+        await Promise.all([close(admin),close(server)]);
+      }
     } else {throw new Error('Use add, revoke DEVICE_ID, stats, or start');}
   } finally {await unlink(lock);}
 }
