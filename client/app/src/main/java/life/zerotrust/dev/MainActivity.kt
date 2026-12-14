@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.widget.*
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -112,6 +113,19 @@ class MainActivity : Activity() {
             return conn.inputStream.use { readBounded(it,Vault.MAX_FILE+8192) }
         } finally { conn.disconnect() }
     }
+    // Retry only transport failures; preserve the exact object ID and ciphertext.
+    // HTTP rejection (including a conflicting object) is not retried.
+    private fun upload(c: Connection, id: String, payload: ByteArray) {
+        for (attempt in 0..2) {
+            try {
+                request(c, "PUT", id, payload)
+                return
+            } catch (e: IOException) {
+                if (attempt == 2 || Thread.currentThread().isInterrupted) throw e
+                Thread.sleep(500L * (attempt + 1))
+            }
+        }
+    }
     private fun <T> task(job: () -> T, done: (T) -> Unit, discard: (T) -> Unit = {}) {
         busy = true; status.text = "Working…"
         worker.execute {
@@ -136,7 +150,10 @@ class MainActivity : Activity() {
                 val id = Vault.newId()
                 val name = displayName(uri)
                 val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { readBounded(it,Vault.MAX_FILE) }
-                try { request(c,"PUT",id,Vault.seal(k,id,name,bytes)); id } finally { bytes.fill(0) }
+                try {
+                    val payload = Vault.seal(k,id,name,bytes)
+                    try { upload(c,id,payload); id } finally { payload.fill(0) }
+                } finally { bytes.fill(0) }
             } finally { k.fill(0) }
         }, { id -> objectId.setText(id); status.text = "Encrypted backup saved. Object: " + id })
     }
