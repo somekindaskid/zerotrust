@@ -4,6 +4,12 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
+import android.view.View
+import android.view.ViewGroup
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.InputType
@@ -20,6 +26,16 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var layout: LinearLayout
+    private lateinit var section: LinearLayout
+    private val controls = mutableListOf<View>()
+    private val ink = Color.rgb(232,234,237)
+    private val muted = Color.rgb(170,176,184)
+    private val panel = Color.rgb(27,29,32)
+    private val background = Color.rgb(16,17,19)
+    private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
+    private fun rounded(color: Int, radius: Int = 16) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat()
+    }
     private lateinit var device: EditText
     private lateinit var token: EditText
     private lateinit var key: EditText
@@ -34,12 +50,26 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
-        setContentView(ScrollView(this).apply { addView(layout) })
-        label("zerotrust / development").textSize = 26f
-        label("Synthetic test files only. Local USB connection to the owner's Windows server. No automatic collection.")
+        window.statusBarColor = background
+        window.navigationBarColor = background
+        layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20),dp(20),dp(20),dp(28))
+            setBackgroundColor(background)
+        }
+        setContentView(ScrollView(this).apply { isFillViewport = true; setBackgroundColor(background); addView(layout) })
+        section = layout
+        label("zerotrust").apply { textSize = 34f; typeface = Typeface.DEFAULT_BOLD }
+        label("LOCAL DEVELOPMENT  /  0.1").apply { textSize = 12f; setTextColor(muted) }
+        label("Synthetic files only. USB connection to your Windows server.").setTextColor(muted)
+        status = label("Ready · keys and tokens are not saved").apply {
+            background = rounded(panel); setPadding(dp(14),dp(14),dp(14),dp(14))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        newSection("01  Connection", "Enter the credentials created by your local server.")
         device = field("Device ID")
         token = field("Access token",true)
+        newSection("02  Recovery", "Your recovery key stays on this phone during the session.")
         key = field("Recovery key (never sent to server)",true)
         button("Generate a new recovery key") {
             AlertDialog.Builder(this).setTitle("Create a new key?")
@@ -52,8 +82,9 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, checked ->
                 key.inputType = InputType.TYPE_CLASS_TEXT or if (checked) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
             }
-            layout.addView(this)
+            setTextColor(ink); buttonTintList = ColorStateList.valueOf(ink); controls.add(this); section.addView(this)
         }
+        newSection("03  Backup", "Select only files you own and want to back up.")
         selection = label("No file selected")
         button("Choose files (up to 20)") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -61,23 +92,42 @@ class MainActivity : Activity() {
             }, 10)
         }
         button("Encrypt and back up selected files") { backup() }
+        newSection("04  Restore & manage", "Choose an encrypted object and verify it on this device.")
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
         button("Delete selected object") { deleteObject() }
-        status = label("Ready. No keys or tokens are saved by this prototype.")
+        label("No remote access · No automatic collection").setTextColor(muted)
     }
 
-    private fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0,12,0,12); layout.addView(this) }
+    private fun newSection(title: String, description: String) {
+        section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = rounded(panel)
+            setPadding(dp(16),dp(12),dp(16),dp(16))
+        }
+        layout.addView(section, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
+        label(title).apply { textSize = 20f; typeface = Typeface.DEFAULT_BOLD }
+        label(description).apply { textSize = 13f; setTextColor(muted) }
+    }
+    private fun label(text: String) = TextView(this).apply {
+        this.text = text; textSize = 15f; setTextColor(ink)
+        setPadding(0,dp(7),0,dp(7)); section.addView(this)
+    }
     private fun field(hintText: String, secret: Boolean = false) = EditText(this).apply {
         hint = hintText; setSingleLine(true); setSaveEnabled(false)
+        setTextColor(ink); setHintTextColor(muted); textSize = 15f
+        backgroundTintList = ColorStateList.valueOf(muted); minHeight = dp(52)
         inputType = InputType.TYPE_CLASS_TEXT or if(secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
-        layout.addView(this)
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        controls.add(this); section.addView(this)
     }
     private fun button(title: String, action: () -> Unit) {
-        layout.addView(Button(this).apply {
-            text = title; setOnClickListener {
+        section.addView(Button(this).apply {
+            text = title; isAllCaps = false; minHeight = dp(48)
+            textSize = 14f; setTextColor(Color.rgb(20,22,24))
+            backgroundTintList = ColorStateList.valueOf(ink)
+            controls.add(this)
+            setOnClickListener {
                 if (busy || pending != null) status.text = "Finish the current action first"
                 else try { action() } catch (_: Exception) { status.text = "Check the required inputs and try again." }
             }
@@ -127,11 +177,12 @@ class MainActivity : Activity() {
         }
     }
     private fun <T> task(job: () -> T, done: (T) -> Unit, discard: (T) -> Unit = {}) {
-        busy = true; status.text = "Working…"
+        busy = true; controls.forEach { it.isEnabled = false }; status.text = "Working…"
         worker.execute {
             val result = runCatching(job)
             runOnUiThread {
                 busy = false
+                controls.forEach { it.isEnabled = true }
                 if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
                 result.onSuccess(done).onFailure { status.text = "Operation failed. Check connection, credentials, key and file size." }
             }
