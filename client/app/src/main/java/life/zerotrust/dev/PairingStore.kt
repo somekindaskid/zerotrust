@@ -10,9 +10,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Local USB development credentials only; never stores the recovery key. */
+/** Development credentials bound to their verified endpoint; never stores the recovery key. */
 class PairingStore(context: Context) {
-    data class Credentials(val device: String, val token: String)
+    data class Credentials(val device: String, val token: String, val endpoint: String = ServerEndpoint.LOCAL)
     private val prefs = context.getSharedPreferences("local_pairing_v1", Context.MODE_PRIVATE)
     private val alias = "zerotrust.local_pairing.v1"
     private val aad = "zerotrust-local-usb-v1".toByteArray(Charsets.US_ASCII)
@@ -33,11 +33,12 @@ class PairingStore(context: Context) {
     }
     private fun validate(c: Credentials) {
         require(c.device.matches(Regex("[a-f0-9]{32}")) && c.token.matches(Regex("[A-Za-z0-9_-]{43}")))
+        require(ServerEndpoint.normalize(c.endpoint)==c.endpoint)
     }
     fun save(c: Credentials) {
         validate(c)
         check(!exists()) { "Forget the saved pairing first" }
-        val plain = (c.device + ":" + c.token).toByteArray(Charsets.US_ASCII)
+        val plain = (c.device + ":" + c.token + ":" + c.endpoint).toByteArray(Charsets.US_ASCII)
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key(true))
@@ -50,15 +51,15 @@ class PairingStore(context: Context) {
     fun load(): Credentials? {
         val encoded = prefs.getString("sealed", null) ?: return null
         val blob = Base64.getDecoder().decode(encoded)
-        require(blob.size == 12 + 76 + 16)
+        require(blob.size in (12 + 76 + 16)..(12 + 76 + 1 + 512 + 16))
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, blob.copyOfRange(0,12)))
         cipher.updateAAD(aad)
         val plain = cipher.doFinal(blob,12,blob.size-12)
         try {
-            val parts = plain.toString(Charsets.US_ASCII).split(":")
-            require(parts.size == 2)
-            return Credentials(parts[0],parts[1]).also { validate(it) }
+            val parts = plain.toString(Charsets.US_ASCII).split(":",limit=3)
+            require(parts.size in 2..3)
+            return Credentials(parts[0],parts[1],parts.getOrElse(2){ServerEndpoint.LOCAL}).also { validate(it) }
         } finally { plain.fill(0) }
     }
     fun forget() {
