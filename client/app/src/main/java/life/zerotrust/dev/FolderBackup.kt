@@ -18,7 +18,7 @@ object FolderBackup {
     data class Item(val uri: Uri, val path: String, val directory: Boolean)
     fun safeName(name: String): String {
         require(name.isNotBlank() && name != "." && name != ".." && name.length <= 160)
-        require(name.none { it == '/' || it == '\\' || it == ':' || it.code < 32 || it.code == 127 })
+        require(name.none { it == '/' || it == '\\' || it in ":*?\"<>|" || it.code < 32 || it.code == 127 })
         require(!name.endsWith('.') && !name.endsWith(' '))
         val base = name.substringBefore('.').uppercase(java.util.Locale.ROOT)
         require(base !in setOf("CON","PRN","AUX","NUL") && !base.matches(Regex("(COM|LPT)[1-9]")))
@@ -73,6 +73,7 @@ object FolderBackup {
                     zip.putNextEntry(ZipEntry(item.path + if(item.directory) "/" else "").apply { time = 315532800000L })
                     if(!item.directory) open(item.uri).use { input ->
                         while(true) {
+                            check(!Thread.currentThread().isInterrupted)
                             val n = input.read(buffer)
                             if(n < 0) break
                             if(n == 0) continue
