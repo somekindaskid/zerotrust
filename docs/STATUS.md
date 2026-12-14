@@ -16,3 +16,13 @@ Test record:
 Remaining: reviewed production crypto/recovery/TLS, Keystore storage, snapshots, folder support, resumable/incremental and scheduled jobs, admin UI, retention, consent-based export (no unattended disclosure), signed updates, release pipeline/Loof, dependency locking, full platform and adversarial tests.
 
 No production release, signing credentials or real backup data. Use only synthetic files in local development. See DEV-PROTOCOL.md for exact prototype limits.
+
+## Development reliability update — 2026-12-14 (review branch)
+
+- CI: explicitly initialize the Android SDK command-line tools, install platform/build tools 35 and run debug lint with the APK build. This addresses the previous sdkmanager-not-found failure; build outcome is pending.
+- Android: explicit multi-file picker (up to 20 files, 8 MiB each), sequential manual upload, confirmed/unconfirmed result counts; individual object restore remains unchanged.
+- Android: up to two retries after initial upload on transport exceptions, retaining the exact encrypted payload and object ID in memory. HTTP rejection is not retried. No restart-resume, incremental tracking or background collection.
+- Server: added synthetic integration tests for concurrent identical retries, quota enforcement/reclamation, two enrolled device isolation and storage persistence across restart.
+- Testing: new tests and Android build/lint have not yet been observed passing. Previous Windows CI passed on 2026-11-25; Android failed before Gradle build; Loof upload skipped. Physical device test and independent security review remain outstanding.
+
+This branch does not alter production protocol assumptions, storage exposure, key persistence or release signing. Remains a loopback-only synthetic-file development prototype. Do not treat partial batch results as a committed snapshot or use with real data.
