@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private fun rounded(color: Int, radius: Int = 16) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
     }
+    private lateinit var endpoint: EditText
     private lateinit var device: EditText
     private lateinit var token: EditText
     private lateinit var key: EditText
@@ -52,7 +53,8 @@ class MainActivity : Activity() {
     private val pairing by lazy { PairingStore(this) }
     private var pending: Vault.Opened? = null
     private var busy = false
-    private data class Connection(val device: String, val token: String)
+    private data class Connection(val device: String, val token: String, val endpoint: String)
+    private class HttpFailure(val code: Int): IllegalStateException()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,8 +80,8 @@ class MainActivity : Activity() {
         section = layout
         label("zerotrust").apply { textSize = 34f; typeface = Typeface.DEFAULT_BOLD }
         windowMode = label("LOCAL DEVELOPMENT  /  Compact").apply { textSize = 12f; setTextColor(muted) }
-        label("Synthetic files only. USB connection to your Windows server.").setTextColor(muted)
-        status = label("Ready · keys and tokens are not saved").apply {
+        label("Synthetic files only. Local tunnel or verified HTTPS test endpoint.").setTextColor(muted)
+        status = label("Ready · enter server address and credentials").apply {
             background = rounded(panel); setPadding(dp(14),dp(14),dp(14),dp(14))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -90,11 +92,13 @@ class MainActivity : Activity() {
             val text = "LOCAL DEVELOPMENT  /  " + WindowLayout.mode(widthDp)
             if(windowMode.text.toString()!=text) windowMode.text=text
         }
-        newSection("01  Connection", "Enter the credentials created by your local server.")
+        newSection("01  Connection", "Enter a complete server URL, including port. HTTP is limited to the local development tunnel.")
+        endpoint = field("Server URL (HTTPS or local tunnel)").apply { setText(ServerEndpoint.LOCAL) }
         device = field("Device ID")
         token = field("Access token",true)
-        button("Verify and remember local pairing") { rememberPairing() }
-        button("Forget local pairing") { forgetPairing() }
+        button("Test connection") { testConnection() }
+        button("Verify and remember pairing") { rememberPairing() }
+        button("Forget pairing") { forgetPairing() }
         newSection("02  Recovery", "Your recovery key stays on this phone during the session.")
         key = field("Recovery key (never sent to server)",true)
         button("Generate a new recovery key") {
@@ -130,11 +134,11 @@ class MainActivity : Activity() {
         button("Restore selected object") { restore() }
         button("Delete selected object") { deleteObject() }
         section = layout
-        label("No remote access · No automatic collection").setTextColor(muted)
+        label("Development only · No automatic collection").setTextColor(muted)
         try {
             pairing.load()?.let { saved ->
-                device.setText(saved.device); token.setText(saved.token)
-                status.text = "Saved local pairing loaded. Enter your recovery key to back up or restore."
+                endpoint.setText(saved.endpoint); device.setText(saved.device); token.setText(saved.token)
+                status.text = "Saved pairing loaded. Enter your recovery key to back up or restore."
             }
         } catch (_: Exception) { status.text = "Saved pairing unavailable. Forget it and explicitly enrol again." }
         refreshPairingControls()
@@ -169,31 +173,36 @@ class MainActivity : Activity() {
             controls.add(this)
             setOnClickListener {
                 if (busy || pending != null) status.text = "Finish the current action first"
-                else try { action() } catch (_: Exception) { status.text = "Check the required inputs and try again." }
+                else try { action() } catch (e: Exception) { status.text = errorText(e) }
             }
         })
     }
     private fun connection(): Connection {
         val d = device.text.toString().trim(); val t = token.text.toString().trim()
         require(d.matches(Regex("[a-f0-9]{32}")) && t.matches(Regex("[A-Za-z0-9_-]{43}")))
-        pairing.load()?.let { require(it.device == d && it.token == t) { "Forget the old pairing first" } }
-        return Connection(d,t)
+        val address = ServerEndpoint.normalize(endpoint.text.toString())
+        pairing.load()?.let { require(it.device == d && it.token == t && it.endpoint == address) { "Forget the old pairing first" } }
+        return Connection(d,t,address)
     }
     private fun refreshPairingControls() {
         val editable = !busy && !pairing.exists()
-        device.isEnabled = editable; token.isEnabled = editable
+        endpoint.isEnabled = editable; device.isEnabled = editable; token.isEnabled = editable
+    }
+    private fun testConnection() {
+        val c = connection()
+        task({ request(c,"GET"); Unit }, { status.text = if(c.endpoint == ServerEndpoint.LOCAL) "Local tunnel and credentials verified." else "HTTPS server and credentials verified." })
     }
     private fun rememberPairing() {
         require(!pairing.exists())
         val c = connection()
-        AlertDialog.Builder(this).setTitle("Remember this local USB pairing?")
-            .setMessage("Verify the entered credentials with the local server and save them using Android Keystore. This does not save the recovery key or verify a remote server identity.")
+        AlertDialog.Builder(this).setTitle("Remember this server pairing?")
+            .setMessage("Verify credentials at " + c.endpoint + " and save them bound to this address with Android Keystore. HTTPS uses Android certificate and hostname checks. The local tunnel does not establish a remote server identity. The recovery key is not saved.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Verify and save") { _,_ ->
                 task({
                     request(c,"GET")
-                    pairing.save(PairingStore.Credentials(c.device,c.token))
-                }, { status.text = "Local credentials verified and saved. Recovery key remains session-only." })
+                    pairing.save(PairingStore.Credentials(c.device,c.token,c.endpoint))
+                }, { status.text = "Credentials verified and saved for this endpoint. Recovery key remains session-only." })
             }.show()
     }
     private fun forgetPairing() {
@@ -202,7 +211,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Forget") { _,_ ->
                 task({ pairing.forget() }, {
-                    device.setText(""); token.setText(""); key.setText("")
+                    endpoint.setText(ServerEndpoint.LOCAL); device.setText(""); token.setText(""); key.setText("")
                     status.text = "Local pairing forgotten. Revoke the old token on your server if necessary."
                 })
             }.show()
@@ -249,7 +258,7 @@ class MainActivity : Activity() {
     }
     private fun request(c: Connection, method: String, id: String? = null, payload: ByteArray? = null): ByteArray {
         val suffix = if(id == null) "" else "/" + id
-        val conn = URL("http://127.0.0.1:8787/v1/devices/" + c.device + "/objects" + suffix).openConnection() as HttpURLConnection
+        val conn = URL(c.endpoint + "/v1/devices/" + c.device + "/objects" + suffix).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method; conn.instanceFollowRedirects = false
             conn.connectTimeout = 10000; conn.readTimeout = 30000
@@ -259,7 +268,7 @@ class MainActivity : Activity() {
                 conn.setFixedLengthStreamingMode(payload.size); conn.outputStream.use { it.write(payload) }
             }
             val code = conn.responseCode
-            require(code in 200..299) { "Request rejected" }
+            if(code !in 200..299) throw HttpFailure(code)
             return conn.inputStream.use { readBounded(it,Vault.MAX_FILE+8192) }
         } finally { conn.disconnect() }
     }
@@ -271,6 +280,7 @@ class MainActivity : Activity() {
                 request(c, "PUT", id, payload)
                 return
             } catch (e: IOException) {
+                if (e is javax.net.ssl.SSLException) throw e
                 if (attempt == 2 || Thread.currentThread().isInterrupted) throw e
                 Thread.sleep(500L * (attempt + 1))
             }
@@ -285,9 +295,27 @@ class MainActivity : Activity() {
                 controls.forEach { it.isEnabled = true }
                 refreshPairingControls()
                 if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
-                result.onSuccess(done).onFailure { status.text = "Operation failed. Check connection, credentials, key and file size." }
+                result.onSuccess(done).onFailure { status.text = errorText(it) }
             }
         }
+    }
+    private fun errorText(e: Throwable): String = when(e) {
+        is HttpFailure -> when(e.code) {
+            401,403 -> "Server rejected the credentials. Check device ID and token or ask the operator."
+            404 -> "Endpoint or encrypted object not found. Check the server URL and object ID."
+            409 -> "Server reported an object conflict."
+            507 -> "Server storage quota is full."
+            in 300..399 -> "Server redirect refused. Enter the final verified HTTPS endpoint."
+            else -> "Server returned HTTP " + e.code + "."
+        }
+        is javax.net.ssl.SSLException -> "HTTPS verification failed. Check certificate trust, hostname and server clock."
+        is java.net.UnknownHostException -> "Server hostname could not be resolved."
+        is java.net.ConnectException -> "Connection refused or unavailable. Check server, port and local tunnel."
+        is java.net.SocketTimeoutException -> "Server timed out. Check connectivity."
+        is java.net.URISyntaxException -> "Enter a valid server URL, such as https://backup.example.com:8787."
+        is java.io.IOException -> "Connection or file access failed. Check the server and selected file."
+        is IllegalArgumentException -> "Check server URL (HTTPS or local tunnel), credentials, recovery key and file limits."
+        else -> "Operation failed. Check pairing, recovery key and file access."
     }
     private fun displayName(uri: Uri): String {
         return contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
