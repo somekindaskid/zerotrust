@@ -43,6 +43,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var selection: TextView
     private var selected: List<Uri> = emptyList()
+    private var selectedFolder: Uri? = null
+    private val pairing by lazy { PairingStore(this) }
     private var pending: Vault.Opened? = null
     private var busy = false
     private data class Connection(val device: String, val token: String)
@@ -69,6 +71,8 @@ class MainActivity : Activity() {
         newSection("01  Connection", "Enter the credentials created by your local server.")
         device = field("Device ID")
         token = field("Access token",true)
+        button("Verify and remember local pairing") { rememberPairing() }
+        button("Forget local pairing") { forgetPairing() }
         newSection("02  Recovery", "Your recovery key stays on this phone during the session.")
         key = field("Recovery key (never sent to server)",true)
         button("Generate a new recovery key") {
@@ -92,12 +96,25 @@ class MainActivity : Activity() {
             }, 10)
         }
         button("Encrypt and back up selected files") { backup() }
+        button("Choose folder") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            },12)
+        }
+        button("Review and back up chosen folder") { reviewFolder() }
         newSection("04  Restore & manage", "Choose an encrypted object and verify it on this device.")
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
         button("Delete selected object") { deleteObject() }
         label("No remote access · No automatic collection").setTextColor(muted)
+        try {
+            pairing.load()?.let { saved ->
+                device.setText(saved.device); token.setText(saved.token)
+                status.text = "Saved local pairing loaded. Enter your recovery key to back up or restore."
+            }
+        } catch (_: Exception) { status.text = "Saved pairing unavailable. Forget it and explicitly enrol again." }
+        refreshPairingControls()
     }
 
     private fun newSection(title: String, description: String) {
@@ -136,7 +153,67 @@ class MainActivity : Activity() {
     private fun connection(): Connection {
         val d = device.text.toString().trim(); val t = token.text.toString().trim()
         require(d.matches(Regex("[a-f0-9]{32}")) && t.matches(Regex("[A-Za-z0-9_-]{43}")))
+        pairing.load()?.let { require(it.device == d && it.token == t) { "Forget the old pairing first" } }
         return Connection(d,t)
+    }
+    private fun refreshPairingControls() {
+        val editable = !busy && !pairing.exists()
+        device.isEnabled = editable; token.isEnabled = editable
+    }
+    private fun rememberPairing() {
+        require(!pairing.exists())
+        val c = connection()
+        AlertDialog.Builder(this).setTitle("Remember this local USB pairing?")
+            .setMessage("Verify the entered credentials with the local server and save them using Android Keystore. This does not save the recovery key or verify a remote server identity.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Verify and save") { _,_ ->
+                task({
+                    request(c,"GET")
+                    pairing.save(PairingStore.Credentials(c.device,c.token))
+                }, { status.text = "Local credentials verified and saved. Recovery key remains session-only." })
+            }.show()
+    }
+    private fun forgetPairing() {
+        AlertDialog.Builder(this).setTitle("Forget local pairing?")
+            .setMessage("Removes saved credentials from this app only. Server access is not revoked and encrypted backups are not deleted.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Forget") { _,_ ->
+                task({ pairing.forget() }, {
+                    device.setText(""); token.setText(""); key.setText("")
+                    status.text = "Local pairing forgotten. Revoke the old token on your server if necessary."
+                })
+            }.show()
+    }
+    private fun reviewFolder() {
+        val tree = requireNotNull(selectedFolder)
+        task({ FolderBackup.inventory(contentResolver,tree) }, { items ->
+            val files = items.count { !it.directory }
+            AlertDialog.Builder(this).setTitle("Back up selected folder?")
+                .setMessage("$files files and ${items.size-files} subfolders were found in the folder you selected. The app will read only these items and upload one encrypted ZIP (8 MiB maximum). No automatic extraction or future access.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Encrypt and upload") { _,_ ->
+                    try { backupFolder(items) } catch (_: Exception) {
+                        status.text = "Enter valid credentials and recovery key before backing up."
+                    }
+                }.show()
+        })
+    }
+    private fun backupFolder(items: List<FolderBackup.Item>) {
+        val c = connection()
+        val k = Vault.key(key.text.toString().trim())
+        task({
+            try {
+                val data = FolderBackup.zip(items) { uri -> requireNotNull(contentResolver.openInputStream(uri)) }
+                try {
+                    val id = Vault.newId()
+                    val payload = Vault.seal(k,id,"folder-backup.zip",data)
+                    try { upload(c,id,payload); id } finally { payload.fill(0) }
+                } finally { data.fill(0) }
+            } finally { k.fill(0) }
+        }, { id ->
+            objectId.setText(id)
+            status.text = "Encrypted folder archive confirmed. Restore the object as a ZIP."
+        })
     }
     private fun selectedId(): String = objectId.text.toString().trim().also { require(it.matches(Regex("[a-f0-9]{32}"))) }
     private fun readBounded(stream: InputStream, max: Int): ByteArray {
@@ -183,6 +260,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 busy = false
                 controls.forEach { it.isEnabled = true }
+                refreshPairingControls()
                 if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
                 result.onSuccess(done).onFailure { status.text = "Operation failed. Check connection, credentials, key and file size." }
             }
@@ -258,6 +336,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode == 10 && resultCode == RESULT_OK) {
+            selectedFolder = null
             val clip = data?.clipData
             val count = clip?.itemCount ?: if (data?.data != null) 1 else 0
             selected = when {
@@ -270,6 +349,11 @@ class MainActivity : Activity() {
                 selected.isEmpty() -> "No file selected"
                 else -> "${selected.size} files selected (not yet uploaded)"
             }
+        }
+        if(requestCode == 12 && resultCode == RESULT_OK) {
+            selectedFolder = data?.data
+            selected = emptyList()
+            selection.text = if (selectedFolder == null) "No folder selected" else "Folder selected · review before upload"
         }
         if(requestCode == 11) {
             val opened = pending ?: return; pending = null
@@ -285,7 +369,8 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         pending?.data?.fill(0); pending = null
-        worker.shutdown()
+        selected = emptyList(); selectedFolder = null
+        worker.shutdownNow()
         super.onDestroy()
     }
 }
