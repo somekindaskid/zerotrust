@@ -9,3 +9,13 @@ Start Windows development server, then use a developer-owned Android test device
 Test the pure Kotlin encryption core with kotlinc app/src/main/java/life/zerotrust/dev/Vault.kt tests/VaultTest.kt -include-runtime -d vault-test.jar then java -jar vault-test.jar. See ../docs/DEV-PROTOCOL.md for limitations. Disable USB debugging when finished.
 
 The review branch groups the Android screen into Connection, Recovery, Backup and Restore & manage, with a visible operation status and disabled inputs during work. Visual and accessibility checks on a real device remain pending.
+
+### Local pairing and folders (review branch)
+
+Enter the operator-provided local device ID and token, then choose Verify and remember local pairing and confirm. Credentials are checked against the development API and encrypted locally using Android Keystore; recovery key is never saved. Saved credentials are locked until Forget local pairing. Forgetting does not revoke server access; revoke separately on the stopped server. App removal/reset may lose saved credentials; use a separately retained recovery key and authorised enrolment. This is local credential persistence, not production gateway identity verification.
+
+Choose folder using the system picker, select Review and back up chosen folder, then confirm the file/subfolder count. The archive preserves relative paths, is limited to 100 entries, depth 12 and 8 MiB of raw and ZIP data. Restore the object to a chosen location as a ZIP; the app never automatically extracts. No persistent access grant, background scheduling or folder snapshot support. Use synthetic data only.
+
+### Device development checks
+
+CI compiles the instrumentation APK as well as the app. To run the checks use a disposable unpaired debug test installation on an owned device or emulator. Build with gradle :app:assembleDebug :app:assembleDebugAndroidTest; install the debug and androidTest APKs; run adb shell am instrument -w life.zerotrust.dev.debug.test/life.zerotrust.dev.LocalDevelopmentChecks. Do not run against an existing saved pairing. The tests check persistence across store instances, explicit forget and bounded ZIP handling, not hardware-backed key attestation or a full picker-to-server round trip. These device checks have not yet been observed passing.
