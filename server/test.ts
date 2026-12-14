@@ -1,4 +1,6 @@
 import {test} from 'node:test';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {mkdtemp, rm, readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -101,6 +103,34 @@ test('local dashboard requires separate authentication and reveals metadata only
     for(const secret of [password,hash,object,synthetic.toString()]) assert.ok(!html.includes(secret));
   } finally {
     if(admin.listening) await new Promise<void>(ok=>admin.close(()=>ok()));
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
+test('GUI-managed local server stops gracefully and releases operator lock', {timeout:45000}, async () => {
+  const root=await mkdtemp(join(tmpdir(),'zt-gui-'));
+  const device=randomBytes(16).toString('hex');
+  await writeFile(join(root,'devices.json'),JSON.stringify({[device]:randomBytes(32).toString('hex')}));
+  const child=spawn(process.execPath,['--experimental-strip-types',fileURLToPath(new URL('./cli.ts',import.meta.url)),'start','--gui'],{
+    env:{...process.env,ZT_DATA_DIR:root},stdio:['pipe','pipe','pipe'],windowsHide:true
+  });
+  const closed=new Promise<number|null>((resolve,reject)=>{child.once('close',resolve);child.once('error',reject);});
+  let output='',errors='';
+  child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+  child.stdout.on('data',chunk=>{output+=chunk;});
+  child.stderr.on('data',chunk=>{errors+=chunk;});
+  try {
+    const deadline=Date.now()+20000;
+    while(!output.includes('Keep this password private. It changes on each start.')) {
+      if(child.exitCode!==null || Date.now()>deadline) throw new Error('Local GUI server did not start');
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal((await fetch('http://127.0.0.1:8787/v1/devices/'+device+'/objects')).status,401);
+    child.stdin.write('stop\n');
+    assert.equal(await closed,0);
+    await assert.rejects(readFile(join(root,'operator.lock')),{code:'ENOENT'});
+  } finally {
+    if(child.exitCode===null) {child.stdin.end();child.kill();await closed.catch(()=>{});}
     await rm(root,{recursive:true,force:true});
   }
 });
