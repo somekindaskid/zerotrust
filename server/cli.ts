@@ -4,6 +4,7 @@ import {randomBytes, createHash, randomUUID} from 'node:crypto';
 import {createBackupServer} from './server.ts';
 import {createAdminServer} from './admin.ts';
 import type {Server} from 'node:http';
+import {createInterface} from 'node:readline';
 
 const root = resolve(process.env.ZT_DATA_DIR || './storage');
 const config = join(root, 'devices.json');
@@ -60,6 +61,7 @@ async function main() {
         s.close(()=>ok());
       });
       let stop: (()=>void) | undefined;
+      let input: ReturnType<typeof createInterface> | undefined;
       try {
         await listen(server,8787);
         await listen(admin,8788);
@@ -71,9 +73,15 @@ async function main() {
         await new Promise<void>((ok,fail)=>{
           stop=ok;
           process.once('SIGINT',ok);process.once('SIGTERM',ok);
+          if (process.argv.includes('--gui')) {
+            input = createInterface({input:process.stdin,terminal:false});
+            input.on('line',line=>{if(line.trim()==='stop')ok();});
+            input.once('close',ok);
+          }
           server.once('error',fail);admin.once('error',fail);
         });
       } finally {
+        input?.close();
         if(stop){process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);}
         await Promise.all([close(admin),close(server)]);
       }
