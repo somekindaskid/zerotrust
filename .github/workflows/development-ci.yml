@@ -62,11 +62,18 @@ jobs:
           "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
       - name: Build development APK
         working-directory: client
-        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: zerotrust-development-apk
           path: client/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zerotrust-development-android-checks
+          path: client/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
           retention-days: 7
 
