@@ -1,6 +1,6 @@
 # Android development client
 
-Kotlin Android app (min SDK 26, compile/target SDK 35), no Google Play Services. Explicit system file picker; one file at a time up to 8 MiB. The app encrypts filename and contents before upload and restores only after authentication, to an owner-selected destination. Keys and credentials are session-only. Do not use real files.
+Kotlin Android app (min SDK 26, compile/target SDK 35), no Google Play Services. Explicit system file picker; up to 20 explicitly selected files per manual batch, each up to 8 MiB, processed sequentially. Transport failures retry the identical encrypted object up to twice; unconfirmed results should be reconciled against the object list before retrying. No restart-resume or snapshot guarantee. The app encrypts filename and contents before upload and restores only after authentication, to an owner-selected destination. Keys and credentials are session-only. Do not use real files.
 
 Build requirements: JDK 17, Android SDK 35 and Gradle 8.9. From this directory run gradle :app:assembleDebug. A Gradle wrapper and dependency verification remain pending. Debug APK output: app/build/outputs/apk/debug/app-debug.apk. No release build/signing configured; the main manifest disallows cleartext. Android SDK build and device testing are pending.
 
