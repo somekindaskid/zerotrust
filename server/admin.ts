@@ -20,7 +20,7 @@ export async function storageStats(root: string, devices: Record<string,string>)
   }
   return rows;
 }
-export function createAdminServer(root: string, devices: Record<string,string>, password: string, isBackupListening: ()=>boolean, port=8788) {
+export function createAdminServer(root: string, devices: Record<string,string>, password: string, isBackupListening: ()=>boolean) {
   if(!/^[A-Za-z0-9_-]{43}$/.test(password)) throw new Error('Invalid dashboard credential');
   const expected = sha('Basic '+Buffer.from('operator:'+password).toString('base64'));
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
@@ -29,7 +29,7 @@ export function createAdminServer(root: string, devices: Record<string,string>, 
     res.setHeader('X-Frame-Options','DENY');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-    if(req.headers.host!=='127.0.0.1:'+port || req.headers.origin || req.headers['sec-fetch-site']==='cross-site') {
+    if(req.headers.host!=='127.0.0.1:'+req.socket.localPort || req.headers.origin || req.headers['sec-fetch-site']==='cross-site') {
       res.writeHead(403);res.end('Forbidden');return;
     }
     if(req.method!=='GET'||req.url!=='/') {res.writeHead(404);res.end('Not found');return;}
