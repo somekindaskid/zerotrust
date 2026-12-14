@@ -8,6 +8,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.os.Build
+import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
 import android.os.Bundle
@@ -27,6 +30,8 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var layout: LinearLayout
     private lateinit var section: LinearLayout
+    private lateinit var panels: AdaptivePanels
+    private lateinit var windowMode: TextView
     private val controls = mutableListOf<View>()
     private val ink = Color.rgb(232,234,237)
     private val muted = Color.rgb(170,176,184)
@@ -59,14 +64,31 @@ class MainActivity : Activity() {
             setPadding(dp(20),dp(20),dp(20),dp(28))
             setBackgroundColor(this@MainActivity.background)
         }
-        setContentView(ScrollView(this).apply { isFillViewport = true; setBackgroundColor(this@MainActivity.background); addView(layout) })
+        val scroll = ScrollView(this).apply { isFillViewport = true; setBackgroundColor(this@MainActivity.background); addView(layout) }
+        setContentView(scroll)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            scroll.setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                view.setPadding(bars.left,bars.top,bars.right,bars.bottom)
+                insets
+            }
+            scroll.requestApplyInsets()
+        }
         section = layout
         label("zerotrust").apply { textSize = 34f; typeface = Typeface.DEFAULT_BOLD }
-        label("LOCAL DEVELOPMENT  /  0.1").apply { textSize = 12f; setTextColor(muted) }
+        windowMode = label("LOCAL DEVELOPMENT  /  Compact").apply { textSize = 12f; setTextColor(muted) }
         label("Synthetic files only. USB connection to your Windows server.").setTextColor(muted)
         status = label("Ready · keys and tokens are not saved").apply {
             background = rounded(panel); setPadding(dp(14),dp(14),dp(14),dp(14))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        panels = AdaptivePanels(this)
+        layout.addView(panels, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin=dp(14) })
+        panels.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val widthDp = ((right-left)/resources.displayMetrics.density).toInt()
+            val text = "LOCAL DEVELOPMENT  /  " + WindowLayout.mode(widthDp)
+            if(windowMode.text.toString()!=text) windowMode.text=text
         }
         newSection("01  Connection", "Enter the credentials created by your local server.")
         device = field("Device ID")
@@ -107,6 +129,7 @@ class MainActivity : Activity() {
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
         button("Delete selected object") { deleteObject() }
+        section = layout
         label("No remote access · No automatic collection").setTextColor(muted)
         try {
             pairing.load()?.let { saved ->
@@ -122,7 +145,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL; background = rounded(panel)
             setPadding(dp(16),dp(12),dp(16),dp(16))
         }
-        layout.addView(section, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
+        panels.addView(section, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         label(title).apply { textSize = 20f; typeface = Typeface.DEFAULT_BOLD }
         label(description).apply { textSize = 13f; setTextColor(muted) }
     }
@@ -140,7 +163,7 @@ class MainActivity : Activity() {
     }
     private fun button(title: String, action: () -> Unit) {
         section.addView(Button(this).apply {
-            text = title; isAllCaps = false; minHeight = dp(48)
+            text = title; isAllCaps = false; minHeight = dp(48); isFocusable = true
             textSize = 14f; setTextColor(Color.rgb(20,22,24))
             backgroundTintList = ColorStateList.valueOf(ink)
             controls.add(this)
@@ -366,6 +389,10 @@ class MainActivity : Activity() {
                 finally { opened.data.fill(0) }
             }, { status.text = "Restored to selected destination" })
         }
+    }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::panels.isInitialized) panels.requestLayout()
     }
     override fun onDestroy() {
         pending?.data?.fill(0); pending = null
