@@ -26,3 +26,11 @@ No production release, signing credentials or real backup data. Use only synthet
 - Testing: new tests and Android build/lint have not yet been observed passing. Previous Windows CI passed on 2026-11-25; Android failed before Gradle build; Loof upload skipped. Physical device test and independent security review remain outstanding.
 
 This branch does not alter production protocol assumptions, storage exposure, key persistence or release signing. Remains a loopback-only synthetic-file development prototype. Do not treat partial batch results as a committed snapshot or use with real data.
+
+## UI and local operator update — 2026-12-14 (review branch)
+
+- Prior CI run 49263824601: Windows integration and packaging passed, including the new reliability tests; Android setup failed while trying to install obsolete SDK package tools; Loof skipped.
+- Android CI now locates the existing runner sdkmanager directly and installs only the required SDK platform and build tools. New build result pending.
+- Android: monochrome dashboard, distinct connection/recovery/backup/restore sections, density-aware spacing, accessible status updates and disabled controls while an operation runs. No change to encryption, consent or storage access.
+- Windows: separate loopback-only read-only dashboard on 127.0.0.1:8788, per-start random operator password, host/origin checks, no-store and restrictive CSP. Displays backup listener state and enrolled device storage counts; never reads ciphertext contents or exposes token hashes. Enrolment and revocation remain offline CLI operations.
+- Added dashboard auth and metadata-only response tests, updated Windows packaging. New tests and Android visual/device checks not yet verified. Production protocol approval, folder backups and secure persistent pairing remain pending.
