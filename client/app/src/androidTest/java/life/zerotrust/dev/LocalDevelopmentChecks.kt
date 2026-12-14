@@ -19,20 +19,29 @@ class LocalDevelopmentChecks : Instrumentation() {
     override fun onStart() {
         val report = Bundle()
         try {
+            checkEndpoint()
             checkPairing()
             checkFolder()
             checkAdaptiveLayout()
-            report.putString("stream","\nPASS: local credential persistence, explicit forget, archive contents, unsafe names, size bounds and adaptive layout\n")
+            report.putString("stream","\nPASS: endpoint validation, credential persistence, explicit forget, archive contents, unsafe names, size bounds and adaptive layout\n")
             finish(Activity.RESULT_OK,report)
         } catch (_: Throwable) {
             report.putString("stream","\nFAIL: development check failed; use a disposable unpaired debug install\n")
             finish(Activity.RESULT_CANCELED,report)
         }
     }
+    private fun checkEndpoint() {
+        check(ServerEndpoint.normalize("http://127.0.0.1:8787/")==ServerEndpoint.LOCAL)
+        check(ServerEndpoint.normalize("https://BACKUP.example.com:443/")=="https://backup.example.com")
+        check(ServerEndpoint.normalize("https://192.168.1.5:8787")=="https://192.168.1.5:8787")
+        for (bad in listOf("http://192.168.1.5:8787","http://127.0.0.1:9000","https://user@backup.example.com","https://backup.example.com/path","https://backup.example.com?key=x","https://backup.example.com#x","https://backup.example.com:99999","ftp://backup.example.com","backup.example.com")) {
+            check(runCatching { ServerEndpoint.normalize(bad) }.isFailure)
+        }
+    }
     private fun checkPairing() {
         val first = PairingStore(targetContext)
         check(!first.exists()) { "Do not run against saved credentials" }
-        val sample = PairingStore.Credentials("0123456789abcdef0123456789abcdef",Vault.newKey())
+        val sample = PairingStore.Credentials("0123456789abcdef0123456789abcdef",Vault.newKey(),"https://backup.example.com:8787")
         try {
             check(first.load()==null)
             first.save(sample)
