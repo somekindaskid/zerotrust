@@ -1,4 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import type { TlsOptions } from 'node:tls';
 import { createHash, timingSafeEqual, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile, rename, unlink, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -27,14 +29,14 @@ async function body(req: IncomingMessage): Promise<Buffer> {
   if (total !== len) throw new Error('size');
   return Buffer.concat(pieces, total);
 }
-export async function createBackupServer(root: string, devices: Devices, quota = 128 * 1024 * 1024) {
+export async function createBackupServer(root: string, devices: Devices, quota = 128 * 1024 * 1024, tls?: TlsOptions) {
   if (!Number.isSafeInteger(quota) || quota < MAX_OBJECT) throw new Error('invalid quota');
   await mkdir(root, {recursive: true});
   let queue: Promise<unknown> = Promise.resolve();
   function serialize<T>(fn: () => Promise<T>): Promise<T> {
     const result = queue.then(fn); queue = result.catch(() => {}); return result;
   }
-  const server = createServer({requestTimeout: 30000, headersTimeout: 10000, maxHeaderSize: 8192}, async (req, res) => {
+  const handler = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const match = req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/objects(?:\/([a-f0-9]{32}))?$/);
       if (!match) { reply(res, 404, {error:'not_found'}); return; }
@@ -75,7 +77,9 @@ export async function createBackupServer(root: string, devices: Devices, quota =
       if (!res.headersSent) reply(res, (err as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 500, {error:'request_failed'});
       else res.destroy();
     }
-  });
+  };
+  const limits = {requestTimeout:30000,headersTimeout:10000,maxHeaderSize:8192};
+  const server = tls ? createHttpsServer({...tls,...limits,handshakeTimeout:10000},handler) : createServer(limits,handler);
   server.maxConnections = 16;
   return server;
 }

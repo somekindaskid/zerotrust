@@ -9,6 +9,7 @@
     "device:add": "node --experimental-strip-types cli.ts add",
     "device:revoke": "node --experimental-strip-types cli.ts revoke",
     "stats": "node --experimental-strip-types cli.ts stats",
-    "test": "node --experimental-strip-types --test test.ts"
+    "test": "node --experimental-strip-types --test test.ts",
+    "test:https": "node --experimental-strip-types --test https-test.ts"
   }
 }

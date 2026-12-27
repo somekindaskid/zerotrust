@@ -1,0 +1,7 @@
+{
+  "host": "0.0.0.0",
+  "port": 443,
+  "identity": "192.0.2.10",
+  "certFile": "secrets/fullchain.pem",
+  "keyFile": "secrets/private.key"
+}

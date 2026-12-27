@@ -1,5 +1,14 @@
 # Project status — 2026-11-25
 
+## Experimental HTTPS transport — 2026-12-27
+
+- Added explicit opt-in `ZT_HTTPS_CONFIG` for the backup API: IPv4 bind/port, public IP or hostname identity, PEM certificate chain/private-key file paths. Validate configuration, leaf SAN/dates and matching key before opening listeners. TLS uses Node platform APIs, minimum TLS 1.2; failures do not downgrade to HTTP. No new dependencies. Default USB/loopback behavior is preserved.
+- Administration remains `127.0.0.1:8788`; HTTPS serves only the existing authenticated object API. GUI inherits the setting and now labels HTTPS mode correctly. CI packages configuration/docs and runs the new TLS check on Linux.
+- Added `docs/ADR-HTTPS.md` and `server/HTTPS.md` with trust boundaries, manual Windows setup, certificate/renewal requirements, router TCP 443 guidance and rollback to local mode. No firewall/router changes, certificate issuance, remote deployment or release performed.
+- Observed on Linux Node 22.16.0: `npm test` PASS (4 tests); `npm run test:https` PASS (1 integration test, ephemeral synthetic cert): config/identity/mismatched key rejection, untrusted-client certificate rejection, token rejection, HTTPS object upload/read-back and no admin route. PowerShell 7.4.6 GUI parser PASS; `git diff --check` PASS. No Android changes; APK not rebuilt for this milestone.
+- NOT tested: Windows HTTPS startup/GUI runtime, actual Android CA-chain acceptance, public IPv4/router/CGNAT path, public certificate provisioning/renewal. Test uses explicit synthetic CA trust, never an insecure TLS override. Production gates remain: global quota/rate limiting, reviewed recovery/nonce/snapshot/rollback/enrolment design and independent review. TLS alone does not make this a production-ready public backup service.
+- Next: obtain operator choice of numeric IPv4 versus DNS identity, provision a trusted matching certificate, validate local Windows TLS, then deliberately configure TCP 443 forwarding and test on mobile data with synthetic files. Never expose 8787/8788.
+
 Phase 1 / early Phase 2: development-only manual backup prototype. Source added; production design remains unapproved.
 
 Implemented in source:

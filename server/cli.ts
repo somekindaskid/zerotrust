@@ -5,6 +5,7 @@ import {createBackupServer} from './server.ts';
 import {createAdminServer} from './admin.ts';
 import type {Server} from 'node:http';
 import {createInterface} from 'node:readline';
+import {loadHttpsConfig} from './https-config.ts';
 
 const root = resolve(process.env.ZT_DATA_DIR || './storage');
 const config = join(root, 'devices.json');
@@ -49,12 +50,15 @@ async function main() {
       }
     } else if (cmd === 'start') {
       if (!Object.keys(devices).length) throw new Error('Create a development device first');
-      const server = await createBackupServer(data, devices);
+      // Validate before opening any listener. Never fall back to HTTP on TLS failure.
+      const https = process.env.ZT_HTTPS_CONFIG ? await loadHttpsConfig(resolve(process.env.ZT_HTTPS_CONFIG)) : undefined;
+      const server = await createBackupServer(data, devices,undefined,https?.tls);
+      if (https?.tls.key instanceof Buffer) https.tls.key.fill(0);
       const password = randomBytes(32).toString('base64url');
       const admin = createAdminServer(data,devices,password,()=>server.listening);
-      const listen = (s:Server,port:number) => new Promise<void>((ok,fail)=>{
+      const listen = (s:Server,port:number,host='127.0.0.1') => new Promise<void>((ok,fail)=>{
         s.once('error',fail);
-        s.listen(port,'127.0.0.1',()=>{s.removeListener('error',fail);ok();});
+        s.listen(port,host,()=>{s.removeListener('error',fail);ok();});
       });
       const close = (s:Server) => new Promise<void>(ok=>{
         if(!s.listening){ok();return;}
@@ -63,9 +67,9 @@ async function main() {
       let stop: (()=>void) | undefined;
       let input: ReturnType<typeof createInterface> | undefined;
       try {
-        await listen(server,8787);
+        await listen(server,https?.port ?? 8787,https?.host ?? '127.0.0.1');
         await listen(admin,8788);
-        console.log('zerotrust development API listening only on 127.0.0.1:8787');
+        console.log(https ? 'zerotrust experimental HTTPS API: https://'+https.identity+':'+https.port+' (bind '+https.host+')' : 'zerotrust development API listening only on 127.0.0.1:8787');
         console.log('Local dashboard: http://127.0.0.1:8788/');
         console.log('Dashboard username: operator');
         console.log('Session dashboard password: '+password);

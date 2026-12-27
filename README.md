@@ -11,7 +11,7 @@ A self-hosted, zero-knowledge backup system for Android, designed for GrapheneOS
 - [Development wire format and limitations](docs/DEV-PROTOCOL.md)
 - [Current progress and actual test record](docs/STATUS.md)
 
-Use synthetic test files only. The prototype is strictly loopback/USB; no remote service exposure, no automatic collection, no production release.
+Use synthetic test files only. Loopback/USB remains the default. An opt-in [experimental HTTPS endpoint](server/HTTPS.md) requires an operator-provided certificate and explicit configuration; it is not a production release. No automatic collection.
 
 ## Planned goals
 

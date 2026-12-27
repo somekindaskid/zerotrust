@@ -177,7 +177,9 @@ $timer.Add_Tick({
             Write-OutputLine $line
             if ($script:operation -eq 'start' -and $line -eq 'Keep this password private. It changes on each start.') {
                 $script:ready = $true
-                if (!$script:stopping) { $status.Text = 'ONLINE | 127.0.0.1:8787 (local only)' }
+                if (!$script:stopping) {
+                    $status.Text = if ($env:ZT_HTTPS_CONFIG) { 'ONLINE | HTTPS configured; see console for endpoint' } else { 'ONLINE | 127.0.0.1:8787 (local only)' }
+                }
             }
             $script:stdout = $script:proc.StandardOutput.ReadLineAsync()
         }
