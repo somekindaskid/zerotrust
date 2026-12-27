@@ -20,9 +20,6 @@ import android.view.WindowManager
 import android.widget.*
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
@@ -54,7 +51,6 @@ class MainActivity : Activity() {
     private var pending: Vault.Opened? = null
     private var busy = false
     private data class Connection(val device: String, val token: String, val endpoint: String)
-    private class HttpFailure(val code: Int): IllegalStateException()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -190,7 +186,7 @@ class MainActivity : Activity() {
     }
     private fun testConnection() {
         val c = connection()
-        task({ request(c,"GET"); Unit }, { status.text = if(c.endpoint == ServerEndpoint.LOCAL) "Local tunnel and credentials verified." else "HTTPS server and credentials verified." })
+        task({ objectList(c); Unit }, { status.text = if(c.endpoint == ServerEndpoint.LOCAL) "Local tunnel and credentials verified." else "HTTPS server and credentials verified." })
     }
     private fun rememberPairing() {
         require(!pairing.exists())
@@ -200,7 +196,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Verify and save") { _,_ ->
                 task({
-                    request(c,"GET")
+                    objectList(c)
                     pairing.save(PairingStore.Credentials(c.device,c.token,c.endpoint))
                 }, { status.text = "Credentials verified and saved for this endpoint. Recovery key remains session-only." })
             }.show()
@@ -257,34 +253,12 @@ class MainActivity : Activity() {
         return out.toByteArray()
     }
     private fun request(c: Connection, method: String, id: String? = null, payload: ByteArray? = null): ByteArray {
-        val suffix = if(id == null) "" else "/" + id
-        val conn = URL(c.endpoint + "/v1/devices/" + c.device + "/objects" + suffix).openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = method; conn.instanceFollowRedirects = false
-            conn.connectTimeout = 10000; conn.readTimeout = 30000
-            conn.setRequestProperty("Authorization", "Bearer " + c.token)
-            if(payload != null) {
-                conn.doOutput = true; conn.setRequestProperty("Content-Type","application/octet-stream")
-                conn.setFixedLengthStreamingMode(payload.size); conn.outputStream.use { it.write(payload) }
-            }
-            val code = conn.responseCode
-            if(code !in 200..299) throw HttpFailure(code)
-            return conn.inputStream.use { readBounded(it,Vault.MAX_FILE+8192) }
-        } finally { conn.disconnect() }
+        return BackupTransport(c.endpoint,c.device,c.token).request(method,id,payload)
     }
     // Retry only transport failures; preserve the exact object ID and ciphertext.
     // HTTP rejection (including a conflicting object) is not retried.
     private fun upload(c: Connection, id: String, payload: ByteArray) {
-        for (attempt in 0..2) {
-            try {
-                request(c, "PUT", id, payload)
-                return
-            } catch (e: IOException) {
-                if (e is javax.net.ssl.SSLException) throw e
-                if (attempt == 2 || Thread.currentThread().isInterrupted) throw e
-                Thread.sleep(500L * (attempt + 1))
-            }
-        }
+        BackupTransport(c.endpoint,c.device,c.token).upload(id,payload)
     }
     private fun <T> task(job: () -> T, done: (T) -> Unit, discard: (T) -> Unit = {}) {
         busy = true; controls.forEach { it.isEnabled = false }; status.text = "Working…"
@@ -300,7 +274,8 @@ class MainActivity : Activity() {
         }
     }
     private fun errorText(e: Throwable): String = when(e) {
-        is HttpFailure -> when(e.code) {
+        is BackupTransport.InvalidResponse -> "Server response or stored backup failed verification. Backup is unconfirmed; check the object list."
+        is BackupTransport.HttpFailure -> when(e.code) {
             401,403 -> "Server rejected the credentials. Check device ID and token or ask the operator."
             404 -> "Endpoint or encrypted object not found. Check the server URL and object ID."
             409 -> "Server reported an object conflict."
@@ -354,15 +329,18 @@ class MainActivity : Activity() {
     }
     private fun listObjects() {
         val c = connection()
-        task({
-            val arr = JSONObject(request(c,"GET").toString(Charsets.UTF_8)).getJSONArray("objects")
-            require(arr.length() <= 10000)
-            (0 until arr.length()).map { arr.getString(it) }.filter { it.matches(Regex("[a-f0-9]{32}")) }
-        }, { ids ->
+        task({ objectList(c) }, { ids ->
             status.text = ids.size.toString() + " encrypted objects"
             if(ids.isNotEmpty()) AlertDialog.Builder(this).setTitle("Choose object")
                 .setItems(ids.toTypedArray()) { _, which -> objectId.setText(ids[which]) }.show()
         })
+    }
+    private fun objectList(c: Connection): List<String> {
+        val arr = JSONObject(request(c,"GET").toString(Charsets.UTF_8)).getJSONArray("objects")
+        require(arr.length() <= 10000)
+        val ids = (0 until arr.length()).map { arr.getString(it) }
+        require(ids.all { it.matches(Regex("[a-f0-9]{32}")) } && ids.distinct().size == ids.size)
+        return ids
     }
     private fun restore() {
         val id = selectedId(); val c = connection(); val k = Vault.key(key.text.toString().trim())

@@ -10,6 +10,34 @@ permissions:
   contents: read
 
 jobs:
+  transport:
+    name: Kotlin to Node local backup verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch pinned Kotlin test compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip -o "$RUNNER_TEMP/kotlin.zip"
+          printf '0352c0a45bd22f80f6b26e485cd04da8047baa5de54865281fb9f89a4a7bcf2a  %s\n' "$RUNNER_TEMP/kotlin.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP/kotlin"
+      - name: Compile and run real transport and restore checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,BackupTransport}.kt client/tests/TransportTest.kt -include-runtime -d "$RUNNER_TEMP/transport-test.jar"
+          java -jar "$RUNNER_TEMP/transport-test.jar"
+          node --experimental-strip-types server/transport-test.ts "$RUNNER_TEMP/transport-test.jar"
+
   server:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -87,7 +115,7 @@ jobs:
   loof:
     name: Upload development builds to Loof
     environment: LOOF_ANDROID_UPLOAD_KEY
-    needs: [server, android]
+    needs: [server, android, transport]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,8 +1,8 @@
 # Android development client
 
-Kotlin Android app (min SDK 26, compile/target SDK 35), no Google Play Services. Explicit system file picker; up to 20 explicitly selected files per manual batch, each up to 8 MiB, processed sequentially. Transport failures retry the identical encrypted object up to twice; unconfirmed results should be reconciled against the object list before retrying. No restart-resume or snapshot guarantee. The app encrypts filename and contents before upload and restores only after authentication, to an owner-selected destination. Keys and credentials are session-only. Do not use real files.
+Kotlin Android app (min SDK 26, compile/target SDK 35), no Google Play Services. Explicit system file picker; up to 20 explicitly selected files per manual batch, each up to 8 MiB, processed sequentially. Transport failures retry the identical encrypted object up to twice; unconfirmed results should be reconciled against the object list before retrying. No restart-resume or snapshot guarantee. The app encrypts filename and contents before upload and restores only after authentication, to an owner-selected destination. Recovery keys are session-only; explicitly remembered pairing credentials use Android Keystore. Do not use real files.
 
-Build requirements: JDK 17, Android SDK 35 and Gradle 8.9. From this directory run gradle :app:assembleDebug. A Gradle wrapper and dependency verification remain pending. Debug APK output: app/build/outputs/apk/debug/app-debug.apk. No release build/signing configured; the main manifest disallows cleartext. Android SDK build and device testing are pending.
+Build requirements: JDK 17, Android SDK 35 and Gradle 8.9. From this directory run gradle :app:assembleDebug. A Gradle wrapper and dependency verification remain pending. Debug APK output: app/build/outputs/apk/debug/app-debug.apk. No release build/signing configured; the main manifest disallows cleartext. Debug build, lint and instrumentation compilation passed on Linux on 2026-12-27; device execution remains pending.
 
 Start Windows development server, then use a developer-owned Android test device with USB debugging and adb reverse tcp:8787 tcp:8787 (or a test emulator). Install the debug APK via Android Studio or adb install app/build/outputs/apk/debug/app-debug.apk. Manually enter generated device ID and token, create and privately retain a separate recovery key, select a synthetic file and explicitly back it up. Use object list and restore to a chosen destination, then compare to the synthetic source.
 
@@ -27,3 +27,17 @@ The same APK uses a stacked layout below 720 dp of available panel width and two
 ### Server URL and connection diagnostics
 
 The connection screen accepts a complete HTTPS server URL, optionally with a port, or the existing local development tunnel http://127.0.0.1:8787. Plain HTTP to other endpoints is rejected. Test connection checks the credentials without requiring a recovery key. HTTPS uses Android's standard certificate and hostname verification with no insecure fallback. The debug network policy allows cleartext only to 127.0.0.1. When remembering a pairing, its address is encrypted together with the device ID and token; old pairings retain their local tunnel address. Forget a pairing before changing the endpoint. The bundled Windows server remains loopback-only and does not yet supply a network TLS gateway; a bare LAN IP alone will not connect. Use synthetic test files only.
+
+### Verified uploads and repeatable JVM integration checks
+
+An upload is confirmed only after downloading the object and comparing its complete ciphertext to the original encrypted payload. This adds one download per upload; it proves immediate read-back, not future availability or snapshot/rollback protection. Failed verification leaves the result unconfirmed and never automatically deletes the server object. Transport retries preserve the exact ciphertext and ID. Redirects, HTTP rejections, wrong response types, oversized responses and corrupt read-back are not retried. Connection testing and pairing also validate the object-list JSON and identifiers before reporting success.
+
+With JDK 17, Kotlin compiler 2.0.21 and Node 22.16+ on PATH, run from the repository root (port 8787 must be free):
+
+```sh
+kotlinc client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,BackupTransport}.kt client/tests/TransportTest.kt -include-runtime -d /tmp/maticcode/transport-test.jar
+java -jar /tmp/maticcode/transport-test.jar
+node --experimental-strip-types server/transport-test.ts /tmp/maticcode/transport-test.jar
+```
+
+Create the temporary output directory first when running outside this coding environment. The first run tests response faults and identical retry with a local synthetic HTTP server. The second uses the real Node storage implementation, verifies encrypted disk content and authenticated restore, then removes the synthetic device from the active authorization map and confirms rejection. It does not exercise CLI enrolment/revocation, Android Keystore, SAF, Android TLS, or Windows. CI runs both checks using a checksum-pinned test compiler (Apache-2.0); no application dependency was added.

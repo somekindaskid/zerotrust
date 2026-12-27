@@ -1,0 +1,7 @@
+[
+  {
+    "name": "Server tests",
+    "type": "command",
+    "value": "npm --prefix server test"
+  }
+]

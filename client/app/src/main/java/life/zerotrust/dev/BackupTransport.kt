@@ -1,0 +1,74 @@
+package life.zerotrust.dev
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Existing development object API. No redirects or content keys. */
+class BackupTransport(private val endpoint: String, private val device: String, private val token: String) {
+    class HttpFailure(val code: Int): IllegalStateException()
+    class InvalidResponse: IllegalStateException()
+    init {
+        require(ServerEndpoint.normalize(endpoint) == endpoint)
+        require(device.matches(Regex("[a-f0-9]{32}")) && token.matches(Regex("[A-Za-z0-9_-]{43}")))
+    }
+    fun request(method: String, id: String? = null, payload: ByteArray? = null): ByteArray {
+        require(method in setOf("GET", "PUT", "DELETE"))
+        require(id == null || id.matches(Regex("[a-f0-9]{32}")))
+        require((method == "PUT") == (payload != null))
+        require(method == "GET" || id != null)
+        require(payload == null || payload.size in 37..(Vault.MAX_FILE + 8192))
+        val conn = URL(endpoint + "/v1/devices/" + device + "/objects" + (id?.let { "/$it" } ?: "")).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.connectTimeout = 10000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            if (payload != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/octet-stream")
+                conn.setFixedLengthStreamingMode(payload.size)
+                conn.outputStream.use { it.write(payload) }
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) throw HttpFailure(code)
+            if (code != 200 && !(method == "PUT" && code == 201)) throw InvalidResponse()
+            val binary = method == "GET" && id != null
+            val expected = if (binary) "application/octet-stream" else "application/json"
+            if (conn.contentType?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT) != expected) throw InvalidResponse()
+            val max = if (binary) Vault.MAX_FILE + 8192 else if (method == "GET") 400000 else 1024
+            if (conn.contentLengthLong > max) throw InvalidResponse()
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            conn.inputStream.use { input ->
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    if (n > max - out.size()) throw InvalidResponse()
+                    out.write(buffer, 0, n)
+                }
+            }
+            if (conn.contentLengthLong >= 0 && conn.contentLengthLong != out.size().toLong()) throw IOException("Incomplete response")
+            return out.toByteArray()
+        } finally { conn.disconnect() }
+    }
+    fun upload(id: String, payload: ByteArray) {
+        for (attempt in 0..2) {
+            try {
+                request("PUT", id, payload)
+                // Acknowledgement alone does not establish that the stored object matches.
+                val stored = request("GET", id)
+                try { if (!stored.contentEquals(payload)) throw InvalidResponse() }
+                finally { stored.fill(0) }
+                return
+            } catch (e: IOException) {
+                if (e is javax.net.ssl.SSLException || attempt == 2 || Thread.currentThread().isInterrupted) throw e
+                Thread.sleep(500L * (attempt + 1))
+            }
+        }
+    }
+}
