@@ -1,5 +1,11 @@
 # Project status — 2026-11-25
 
+## Scanner crash correction — 2026-12-28
+
+- User reported crash on scanning. No attached device (`adb devices` empty), so exact device stack trace/reproduction unavailable. Inspection found JourneyApps CaptureManager directly references AndroidX ContextCompat/ActivityCompat, but its Maven POM and previous resolved lockfile omitted AndroidX Core. Decoder-only tests and compile/lint did not detect the missing runtime dependency. This is a concrete runtime defect and likely cause, not a device-confirmed diagnosis.
+- Added explicit AndroidX Core 1.13.1 (Apache-2.0) and regenerated locked transitive versions. No TLS/pairing permission bypass or catch-all error suppression. Added instrumentation scanner-view initialization, helper class loading and permission-query regression check; compiled, NOT executed.
+- `gradle --no-daemon --console=plain --write-locks :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest` PASS on Linux/JDK17/Gradle8.9/SDK35. Replacement APK DEX inspection confirms scanner and ContextCompat/ActivityCompat descriptors bundled. APK rebuilt; physical camera permission/scanner lifecycle still UNRUN. Re-test on the affected device; if still failing, collect only redacted crash stack, never decoded QR/credentials.
+
 ## GUI HTTPS controls and QR pairing — 2026-12-28
 
 - Windows GUI now explicitly selects HTTPS and its JSON file, passes the setting directly to Node, fills/editably displays the pairing endpoint, and uses structured private-process `ready` events instead of matching console prose. It launches node.exe directly, not the policy-blocked npm.ps1 launcher. Existing .cmd script policy/unsigned restrictions still follow Windows policy; no bypass added.

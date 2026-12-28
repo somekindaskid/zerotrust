@@ -21,6 +21,7 @@ class LocalDevelopmentChecks : Instrumentation() {
         try {
             checkEndpoint()
             checkQr()
+            checkScannerInitialization()
             checkPairing()
             checkFolder()
             checkAdaptiveLayout()
@@ -47,6 +48,23 @@ class LocalDevelopmentChecks : Instrumentation() {
         val decoded = com.google.zxing.qrcode.QRCodeReader().decode(com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))).text
         check(PairingCode.parse(decoded).endpoint=="https://backup.example.com")
         check(decoded==text)
+    }
+    private fun checkScannerInitialization() {
+        // Decoder-only tests cannot detect missing Android permission helpers.
+        Class.forName("androidx.core.content.ContextCompat")
+        Class.forName("androidx.core.app.ActivityCompat")
+        var failure: Throwable? = null
+        runOnMainSync {
+            try {
+                val context = android.view.ContextThemeWrapper(targetContext,android.R.style.Theme_Material_NoActionBar)
+                val view = com.journeyapps.barcodescanner.DecoratedBarcodeView(context)
+                check(view.barcodeView != null)
+                // Permission check is the first runtime AndroidX path in scanner onResume.
+                val granted = androidx.core.content.ContextCompat.checkSelfPermission(targetContext,android.Manifest.permission.CAMERA)
+                check(granted == android.content.pm.PackageManager.PERMISSION_GRANTED || granted == android.content.pm.PackageManager.PERMISSION_DENIED)
+            } catch (e: Throwable) { failure = e }
+        }
+        failure?.let { throw it }
     }
     private fun checkPairing() {
         val first = PairingStore(targetContext)

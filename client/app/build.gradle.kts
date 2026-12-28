@@ -5,6 +5,8 @@ plugins {
 dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.5.3")
+    // JourneyApps calls these at runtime but omits them from its published POM.
+    implementation("androidx.core:core:1.13.1")
 }
 dependencyLocking { lockAllConfigurations() }
 android {
