@@ -20,6 +20,7 @@ class LocalDevelopmentChecks : Instrumentation() {
         val report = Bundle()
         try {
             checkEndpoint()
+            checkQr()
             checkPairing()
             checkFolder()
             checkAdaptiveLayout()
@@ -37,6 +38,15 @@ class LocalDevelopmentChecks : Instrumentation() {
         for (bad in listOf("http://192.168.1.5:8787","http://127.0.0.1:9000","https://user@backup.example.com","https://backup.example.com/path","https://backup.example.com?key=x","https://backup.example.com#x","https://backup.example.com:99999","ftp://backup.example.com","backup.example.com")) {
             check(runCatching { ServerEndpoint.normalize(bad) }.isFailure)
         }
+    }
+    private fun checkQr() {
+        val text = "zerotrust-pair-v1\nhttps://backup.example.com\n0123456789abcdef0123456789abcdef\n${Vault.newKey()}"
+        val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(text,com.google.zxing.BarcodeFormat.QR_CODE,500,500)
+        val pixels = IntArray(matrix.width*matrix.height) { if(matrix[it%matrix.width,it/matrix.width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+        val source = com.google.zxing.RGBLuminanceSource(matrix.width,matrix.height,pixels)
+        val decoded = com.google.zxing.qrcode.QRCodeReader().decode(com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))).text
+        check(PairingCode.parse(decoded).endpoint=="https://backup.example.com")
+        check(decoded==text)
     }
     private fun checkPairing() {
         val first = PairingStore(targetContext)

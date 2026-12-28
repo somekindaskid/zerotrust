@@ -41,3 +41,13 @@ node --experimental-strip-types server/transport-test.ts /tmp/maticcode/transpor
 ```
 
 Create the temporary output directory first when running outside this coding environment. The first run tests response faults and identical retry with a local synthetic HTTP server. The second uses the real Node storage implementation, verifies encrypted disk content and authenticated restore, then removes the synthetic device from the active authorization map and confirms rejection. It does not exercise CLI enrolment/revocation, Android Keystore, SAF, Android TLS, or Windows. CI runs both checks using a checksum-pinned test compiler (Apache-2.0); no application dependency was added.
+
+### Camera QR pairing
+
+The Connection section now has **Scan pairing QR code**. Use **Enrol device** in the stopped Windows GUI, then start the server and open **Pairing QR**. Scan within the app; the scanner is bundled, performs local decoding and needs no Google Play Services or external scanner app. Camera permission is requested only when scanning; cancellation/denial leaves pairing unchanged. Cameras are optional, so manual credential entry remains available.
+
+After scanning, explicitly confirm the server URL and device ID. No request is sent to the scanned destination before confirmation. Normal TLS and API verification then run; only successful verification saves credentials to Keystore, bound to that endpoint. Saved pairing cannot be silently replaced. Recovery/content keys remain separate and session-only. QR and scanner windows block Android screenshots/recents; code text is never shown or logged by this application. QR screenshots on Windows must still be kept private.
+
+Strict bounded `zerotrust-pair-v1` codes transfer the existing reusable credential; they do not prove physical-device ownership, prevent copying/replay, expire, or become single-use. Revoke compromised credentials on the stopped server. There is no new cryptographic enrolment construction.
+
+Dependencies: JourneyApps ZXing Android Embedded 4.3.0 and ZXing core 3.5.3 (Apache-2.0), locked in `app/gradle.lockfile`. ZXing's `com.google.zxing` package is a bundled open-source barcode library, not a Google service. AndroidX mode is enabled for the library; this release resolves no additional AndroidX runtime dependency. The existing Activity uses the library's deprecated `IntentIntegrator` API to preserve its current Activity/result workflow. See `docs/DEPENDENCIES.md` for Node QR licences.

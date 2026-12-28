@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.Executors
 import org.json.JSONObject
+import com.google.zxing.integration.android.IntentIntegrator
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -92,6 +93,18 @@ class MainActivity : Activity() {
         endpoint = field("Server URL (HTTPS or local tunnel)").apply { setText(ServerEndpoint.LOCAL) }
         device = field("Device ID")
         token = field("Access token",true)
+        button("Scan pairing QR code") {
+            check(!pairing.exists()) { "Forget the saved pairing first" }
+            IntentIntegrator(this).apply {
+                setCaptureActivity(PairingScanActivity::class.java)
+                setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                setPrompt("Scan the private pairing QR from your Windows zerotrust GUI")
+                setBeepEnabled(false)
+                setBarcodeImageEnabled(false)
+                setOrientationLocked(false)
+                setTimeout(120000)
+            }.initiateScan()
+        }
         button("Test connection") { testConnection() }
         button("Verify and remember pairing") { rememberPairing() }
         button("Forget pairing") { forgetPairing() }
@@ -212,6 +225,24 @@ class MainActivity : Activity() {
                 })
             }.show()
     }
+    private fun reviewPairingCode(text: String) {
+        check(!pairing.exists() && !busy && pending == null)
+        val scanned = PairingCode.parse(text)
+        AlertDialog.Builder(this).setTitle("Pair this device?")
+            .setMessage("Server: ${scanned.endpoint}\nDevice: ${scanned.device}\n\nConfirm this matches your Windows GUI. The app will verify server access and save credentials with Android Keystore. This QR grants reusable access until revoked; it is not your recovery key.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Verify and pair") { _,_ ->
+                if (pairing.exists() || busy || pending != null) return@setPositiveButton
+                val c = Connection(scanned.device,scanned.token,scanned.endpoint)
+                task({
+                    objectList(c)
+                    pairing.save(PairingStore.Credentials(c.device,c.token,c.endpoint))
+                }, {
+                    endpoint.setText(c.endpoint); device.setText(c.device); token.setText(c.token)
+                    status.text = "QR pairing verified and saved. Recovery key remains separate."
+                })
+            }.show()
+    }
     private fun reviewFolder() {
         val tree = requireNotNull(selectedFolder)
         task({ FolderBackup.inventory(contentResolver,tree) }, { items ->
@@ -274,6 +305,7 @@ class MainActivity : Activity() {
         }
     }
     private fun errorText(e: Throwable): String = when(e) {
+        is PairingCode.InvalidCode -> "Not a valid zerotrust pairing QR. Nothing was saved."
         is BackupTransport.InvalidResponse -> "Server response or stored backup failed verification. Backup is unconfirmed; check the object list."
         is BackupTransport.HttpFailure -> when(e.code) {
             401,403 -> "Server rejected the credentials. Check device ID and token or ask the operator."
@@ -364,6 +396,13 @@ class MainActivity : Activity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        val scan = IntentIntegrator.parseActivityResult(requestCode,resultCode,data)
+        if (scan != null) {
+            val contents = scan.contents
+            if (contents == null) status.text = "Pairing scan cancelled or camera permission unavailable."
+            else try { reviewPairingCode(contents) } catch (e: Exception) { status.text = errorText(e) }
+            return
+        }
         if(requestCode == 10 && resultCode == RESULT_OK) {
             selectedFolder = null
             val clip = data?.clipData

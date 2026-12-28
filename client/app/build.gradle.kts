@@ -2,6 +2,11 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+dependencies {
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.5.3")
+}
+dependencyLocking { lockAllConfigurations() }
 android {
     namespace = "life.zerotrust.dev"
     compileSdk = 35

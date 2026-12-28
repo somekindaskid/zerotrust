@@ -9,6 +9,7 @@ import {randomBytes, createHash} from 'node:crypto';
 import {createBackupServer} from './server.ts';
 import {createAdminServer} from './admin.ts';
 import {mkdir,writeFile} from 'node:fs/promises';
+import {pairingPayload,pairingMatrix,normalizePairingEndpoint} from './pairing.ts';
 test('authenticated ciphertext storage, isolation, retry, delete', async () => {
   const root = await mkdtemp(join(tmpdir(),'zt-'));
   const a = randomBytes(16).toString('hex'), b = randomBytes(16).toString('hex');
@@ -112,7 +113,7 @@ test('GUI-managed local server stops gracefully and releases operator lock', {ti
   const device=randomBytes(16).toString('hex');
   await writeFile(join(root,'devices.json'),JSON.stringify({[device]:randomBytes(32).toString('hex')}));
   const child=spawn(process.execPath,['--experimental-strip-types',fileURLToPath(new URL('./cli.ts',import.meta.url)),'start','--gui'],{
-    env:{...process.env,ZT_DATA_DIR:root},stdio:['pipe','pipe','pipe'],windowsHide:true
+    env:{...process.env,ZT_DATA_DIR:root,ZT_HTTPS_CONFIG:''},stdio:['pipe','pipe','pipe'],windowsHide:true
   });
   const closed=new Promise<number|null>((resolve,reject)=>{child.once('close',resolve);child.once('error',reject);});
   let output='',errors='';
@@ -121,7 +122,7 @@ test('GUI-managed local server stops gracefully and releases operator lock', {ti
   child.stderr.on('data',chunk=>{errors+=chunk;});
   try {
     const deadline=Date.now()+20000;
-    while(!output.includes('Keep this password private. It changes on each start.')) {
+    while(!output.split('\n').slice(0,-1).some(line=>line.startsWith('{') && JSON.parse(line).event==='ready')) {
       if(child.exitCode!==null || Date.now()>deadline) throw new Error('Local GUI server did not start');
       await new Promise(resolve=>setTimeout(resolve,50));
     }
@@ -133,4 +134,40 @@ test('GUI-managed local server stops gracefully and releases operator lock', {ti
     if(child.exitCode===null) {child.stdin.end();child.kill();await closed.catch(()=>{});}
     await rm(root,{recursive:true,force:true});
   }
+});
+
+test('pairing transfer is bounded, endpoint-validated and QR-encoded locally', async () => {
+  const device=randomBytes(16).toString('hex'),token=randomBytes(32).toString('base64url');
+  const payload=pairingPayload('https://BACKUP.example.com:443/',device,token);
+  assert.deepEqual(payload.split('\n'),['zerotrust-pair-v1','https://backup.example.com',device,token]);
+  const qr=await pairingMatrix(payload);
+  assert.ok(qr.size>=21 && qr.size<=177);
+  assert.equal(qr.data.length,qr.size*qr.size);
+  assert.ok(qr.data.every(x=>x===0 || x===1));
+  for(const endpoint of ['http://192.168.1.1','https://user@example.com','https://example.com/path','https://example.com?token=x','https://example.com#fragment','https://example.com\n']) assert.throws(()=>normalizePairingEndpoint(endpoint));
+  assert.throws(()=>pairingPayload('https://example.com','../bad',token));
+});
+
+test('GUI enrolment returns QR only over private process output, persists hash and revokes', {timeout:30000}, async () => {
+  const root=await mkdtemp(join(tmpdir(),'zt-qr-'));
+  async function command(args:string[],endpoint='https://backup.example.com') {
+    const child=spawn(process.execPath,['--experimental-strip-types',fileURLToPath(new URL('./cli.ts',import.meta.url)),...args],{
+      env:{...process.env,ZT_DATA_DIR:root,ZT_PAIR_ENDPOINT:endpoint},stdio:['ignore','pipe','pipe']
+    });
+    let output=''; child.stdout.setEncoding('utf8');child.stdout.on('data',x=>output+=x);child.stderr.resume();
+    const code=await new Promise<number|null>((ok,fail)=>{child.once('close',ok);child.once('error',fail);});
+    return {code,output};
+  }
+  try {
+    assert.equal((await command(['add','--gui'],'http://untrusted.example.com')).code,1);
+    await assert.rejects(readFile(join(root,'devices.json')),{code:'ENOENT'});
+    const result=await command(['add','--gui']); assert.equal(result.code,0);
+    const event=JSON.parse(result.output);
+    assert.equal(event.event,'enrolled');assert.equal(event.endpoint,'https://backup.example.com');
+    assert.ok(!('token' in event));assert.ok(event.qr.data.length===event.qr.size**2);
+    const devices=JSON.parse(await readFile(join(root,'devices.json'),'utf8'));
+    assert.match(devices[event.device],/^[a-f0-9]{64}$/);
+    assert.equal((await command(['revoke',event.device])).code,0);
+    assert.deepEqual(JSON.parse(await readFile(join(root,'devices.json'),'utf8')),{});
+  } finally {await rm(root,{recursive:true,force:true});}
 });

@@ -6,6 +6,7 @@ import {createAdminServer} from './admin.ts';
 import type {Server} from 'node:http';
 import {createInterface} from 'node:readline';
 import {loadHttpsConfig} from './https-config.ts';
+import {normalizePairingEndpoint,pairingPayload,pairingMatrix} from './pairing.ts';
 
 const root = resolve(process.env.ZT_DATA_DIR || './storage');
 const config = join(root, 'devices.json');
@@ -34,9 +35,14 @@ async function main() {
     const cmd = process.argv[2];
     const devices = await load();
     if (cmd === 'add') {
+      const gui = process.argv.includes('--gui');
+      const endpoint = gui ? normalizePairingEndpoint(process.env.ZT_PAIR_ENDPOINT || '') : undefined;
       const id = randomBytes(16).toString('hex'), token = randomBytes(32).toString('base64url');
+      // Prepare rendering before committing enrolment; QR generation failures create no device.
+      const qr = gui ? await pairingMatrix(pairingPayload(endpoint!,id,token)) : undefined;
       devices[id] = createHash('sha256').update(token).digest('hex'); await save(devices);
-      console.log('Development device ID: '+id+'\nOne-time displayed access token: '+token+'\nKeep both private. This is not the encryption key.');
+      if (gui) console.log(JSON.stringify({event:'enrolled',device:id,endpoint,qr}));
+      else console.log('Development device ID: '+id+'\nOne-time displayed access token: '+token+'\nKeep both private. This is not the encryption key.');
     } else if (cmd === 'revoke') {
       const id = process.argv[3] || '';
       if (!idPattern.test(id) || !Object.hasOwn(devices,id)) throw new Error('Unknown device');
@@ -74,6 +80,7 @@ async function main() {
         console.log('Dashboard username: operator');
         console.log('Session dashboard password: '+password);
         console.log('Keep this password private. It changes on each start.');
+        if (process.argv.includes('--gui')) console.log(JSON.stringify({event:'ready',endpoint:https ? 'https://'+https.identity+(https.port===443?'':':'+https.port) : 'http://127.0.0.1:8787'}));
         await new Promise<void>((ok,fail)=>{
           stop=ok;
           process.once('SIGINT',ok);process.once('SIGTERM',ok);

@@ -10,6 +10,8 @@ $script:stderr = $null
 $script:operation = ''
 $script:stopping = $false
 $script:ready = $false
+$script:pairingImage = $null
+$script:pairingDevice = ''
 $node = Get-Command node.exe -ErrorAction SilentlyContinue
 if (!$node) {
     [void][Windows.Forms.MessageBox]::Show('Install Node.js 22.16 or newer, then reopen zerotrust.','Node.js required')
@@ -27,8 +29,9 @@ $root = New-Object Windows.Forms.TableLayoutPanel
 $root.Dock = 'Fill'
 $root.Padding = New-Object Windows.Forms.Padding(20)
 $root.ColumnCount = 1
-$root.RowCount = 6
+$root.RowCount = 7
 $root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,58)))
+$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
 $root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
 $root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
 $root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
@@ -49,7 +52,7 @@ $actions = New-Object Windows.Forms.FlowLayoutPanel
 $actions.Dock = 'Fill'
 $actions.WrapContents = $false
 $actions.AutoScroll = $true
-$root.Controls.Add($actions,0,2)
+$root.Controls.Add($actions,0,3)
 function New-Action($parent,$text,$width) {
     $b = New-Object Windows.Forms.Button
     $b.Text = $text
@@ -65,11 +68,33 @@ $stop = New-Action $actions 'Stop server' 115
 $add = New-Action $actions 'Enrol device' 115
 $stats = New-Action $actions 'Storage stats' 115
 $dashboard = New-Action $actions 'Web dashboard' 140
+$showQr = New-Action $actions 'Pairing QR' 115
+$settings = New-Object Windows.Forms.FlowLayoutPanel
+$settings.Dock = 'Fill'
+$settings.AutoScroll = $true
+$settings.WrapContents = $false
+$root.Controls.Add($settings,0,2)
+$httpsMode = New-Object Windows.Forms.CheckBox
+$httpsMode.Text = 'HTTPS'
+$httpsMode.Width = 80
+$httpsMode.Checked = [bool]$env:ZT_HTTPS_CONFIG
+$settings.Controls.Add($httpsMode)
+$configPath = New-Object Windows.Forms.TextBox
+$configPath.Width = 280
+$configPath.AccessibleName = 'HTTPS configuration file path'
+$configPath.Text = if ($env:ZT_HTTPS_CONFIG) { $env:ZT_HTTPS_CONFIG } else { Join-Path $PSScriptRoot 'https.local.json' }
+$settings.Controls.Add($configPath)
+$browse = New-Action $settings 'Config...' 90
+$pairEndpoint = New-Object Windows.Forms.TextBox
+$pairEndpoint.Width = 260
+$pairEndpoint.AccessibleName = 'Public server URL for pairing QR'
+$pairEndpoint.Text = 'http://127.0.0.1:8787'
+$settings.Controls.Add($pairEndpoint)
 $devices = New-Object Windows.Forms.FlowLayoutPanel
 $devices.Dock = 'Fill'
 $devices.WrapContents = $false
 $devices.AutoScroll = $true
-$root.Controls.Add($devices,0,3)
+$root.Controls.Add($devices,0,4)
 $id = New-Object Windows.Forms.TextBox
 $id.Width = 285
 $id.MaxLength = 32
@@ -88,12 +113,63 @@ $output.WordWrap = $false
 $output.BackColor = [Drawing.Color]::FromArgb(26,28,31)
 $output.ForeColor = $form.ForeColor
 $output.Font = New-Object Drawing.Font('Consolas',10)
-$root.Controls.Add($output,0,4)
+$root.Controls.Add($output,0,5)
 $footer = New-Object Windows.Forms.Label
 $footer.Dock = 'Fill'
 $footer.Text = 'PRIVATE LOCAL CONSOLE - may contain credentials. Do not share screenshots. Synthetic data only.'
 $footer.TextAlign = 'MiddleLeft'
-$root.Controls.Add($footer,0,5)
+$root.Controls.Add($footer,0,6)
+function Clear-Pairing {
+    if ($script:pairingImage) { $script:pairingImage.Dispose(); $script:pairingImage = $null }
+    $script:pairingDevice = ''
+}
+function Show-Pairing {
+    if (!$script:pairingImage) { return }
+    $dialog = New-Object Windows.Forms.Form
+    $dialog.Text = 'Private device pairing - ' + $script:pairingDevice
+    $dialog.Size = New-Object Drawing.Size(560,640)
+    $dialog.StartPosition = 'CenterParent'
+    $picture = New-Object Windows.Forms.PictureBox
+    $picture.Dock = 'Fill'
+    $picture.SizeMode = 'Zoom'
+    $picture.BackColor = [Drawing.Color]::White
+    $picture.Image = $script:pairingImage
+    $notice = New-Object Windows.Forms.Label
+    $notice.Dock = 'Bottom'
+    $notice.Height = 90
+    $notice.Text = 'Scan in Android, confirm the endpoint, then Verify and pair. Start the server before confirming on Android. This QR grants reusable access until revoked; do not share screenshots. Clear output removes it from this GUI.'
+    $dialog.Controls.Add($picture)
+    $dialog.Controls.Add($notice)
+    [void]$dialog.ShowDialog($form)
+    $picture.Image = $null
+    $dialog.Dispose()
+}
+function Read-ControlEvent([string]$line) {
+    $eventData = $line | ConvertFrom-Json
+    if ($eventData.event -eq 'ready' -and $script:operation -eq 'start') {
+        $script:ready = $true
+        if (!$script:stopping) { $status.Text = 'ONLINE | ' + $eventData.endpoint }
+    } elseif ($eventData.event -eq 'enrolled' -and $script:operation -eq 'add') {
+        $size = [int]$eventData.qr.size
+        if ($size -lt 21 -or $size -gt 177 -or $eventData.qr.data.Count -ne ($size*$size)) { throw 'Invalid pairing matrix' }
+        Clear-Pairing
+        $scale = 6
+        $dimension = ($size+8)*$scale
+        $bitmap = [Drawing.Bitmap]::new($dimension,$dimension)
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $graphics.Clear([Drawing.Color]::White)
+            for ($y=0; $y -lt $size; $y++) {
+                for ($x=0; $x -lt $size; $x++) {
+                    if ($eventData.qr.data[$y*$size+$x] -eq 1) { $graphics.FillRectangle([Drawing.Brushes]::Black,($x+4)*$scale,($y+4)*$scale,$scale,$scale) }
+                }
+            }
+        } finally { $graphics.Dispose() }
+        $script:pairingImage = $bitmap
+        $script:pairingDevice = [string]$eventData.device
+        Write-OutputLine ('Enrolled device: ' + $eventData.device + ' for ' + $eventData.endpoint + '. Start server, then open Pairing QR.')
+    }
+}
 function Write-OutputLine([string]$line) {
     if ($output.TextLength -gt 24000) { $output.Clear() }
     $output.AppendText($line + [Environment]::NewLine)
@@ -105,6 +181,11 @@ function Refresh-Controls {
     $stats.Enabled = $idle
     $revoke.Enabled = $idle
     $id.Enabled = $idle
+    $httpsMode.Enabled = $idle
+    $configPath.Enabled = $idle -and $httpsMode.Checked
+    $browse.Enabled = $idle -and $httpsMode.Checked
+    $pairEndpoint.Enabled = $idle
+    $showQr.Enabled = $null -ne $script:pairingImage
     $stop.Enabled = !$idle -and $script:operation -eq 'start' -and !$script:stopping -and $script:ready
     $dashboard.Enabled = !$idle -and $script:operation -eq 'start' -and $script:ready -and !$script:stopping
 }
@@ -125,6 +206,15 @@ function Launch-Operation([string]$operation,[string]$deviceId = '') {
         $info.RedirectStandardOutput = $true
         $info.RedirectStandardError = $true
         $info.RedirectStandardInput = $true
+        if ($httpsMode.Checked) {
+            if (!(Test-Path -LiteralPath $configPath.Text -PathType Leaf)) { throw 'Select an existing HTTPS JSON configuration' }
+            $info.EnvironmentVariables['ZT_HTTPS_CONFIG'] = [IO.Path]::GetFullPath($configPath.Text)
+        } else { [void]$info.EnvironmentVariables.Remove('ZT_HTTPS_CONFIG') }
+        if ($operation -eq 'add') {
+            Clear-Pairing
+            $info.Arguments += ' --gui'
+            $info.EnvironmentVariables['ZT_PAIR_ENDPOINT'] = $pairEndpoint.Text.Trim()
+        }
         $p = New-Object Diagnostics.Process
         $p.StartInfo = $info
         if (!$p.Start()) { throw 'Unable to launch Node.js' }
@@ -136,11 +226,29 @@ function Launch-Operation([string]$operation,[string]$deviceId = '') {
         $script:stderr = $p.StandardError.ReadLineAsync()
         $status.Text = 'WORKING | ' + $operation
     } catch {
-        Write-OutputLine 'Unable to launch the local command. Check Node.js and the server files.'
+        Write-OutputLine 'Unable to launch. Check Node.js, HTTPS config path and server files.'
     }
     Refresh-Controls
 }
 $start.Add_Click({ Launch-Operation 'start' })
+$showQr.Add_Click({ Show-Pairing })
+$browse.Add_Click({
+    $picker = New-Object Windows.Forms.OpenFileDialog
+    $picker.Filter = 'HTTPS JSON (*.json)|*.json'
+    if ($picker.ShowDialog() -eq 'OK') { $configPath.Text = $picker.FileName }
+    $picker.Dispose()
+})
+function Update-Endpoint {
+    if ($httpsMode.Checked) {
+        try {
+            $cfg = Get-Content -LiteralPath $configPath.Text -Raw | ConvertFrom-Json
+            $pairEndpoint.Text = 'https://' + $cfg.identity + $(if ($cfg.port -eq 443) { '' } else { ':' + $cfg.port })
+        } catch { $status.Text = 'Select a valid HTTPS configuration before starting.' }
+    } else { $pairEndpoint.Text = 'http://127.0.0.1:8787' }
+    Refresh-Controls
+}
+$httpsMode.Add_CheckedChanged({ Update-Endpoint })
+$configPath.Add_TextChanged({ if ($httpsMode.Checked) { Update-Endpoint } })
 $add.Add_Click({ Launch-Operation 'add' })
 $stats.Add_Click({ Launch-Operation 'stats' })
 $revoke.Add_Click({
@@ -165,7 +273,7 @@ $stop.Add_Click({
     }
 })
 $dashboard.Add_Click({ Start-Process 'http://127.0.0.1:8788/' })
-$clear.Add_Click({ $output.Clear() })
+$clear.Add_Click({ $output.Clear(); Clear-Pairing; Refresh-Controls })
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 100
 $timer.Add_Tick({
@@ -174,13 +282,7 @@ $timer.Add_Tick({
         for ($i=0; $i -lt 64 -and $script:stdout -and $script:stdout.IsCompleted; $i++) {
             $line = $script:stdout.GetAwaiter().GetResult()
             if ($null -eq $line) { $script:stdout = $null; break }
-            Write-OutputLine $line
-            if ($script:operation -eq 'start' -and $line -eq 'Keep this password private. It changes on each start.') {
-                $script:ready = $true
-                if (!$script:stopping) {
-                    $status.Text = if ($env:ZT_HTTPS_CONFIG) { 'ONLINE | HTTPS configured; see console for endpoint' } else { 'ONLINE | 127.0.0.1:8787 (local only)' }
-                }
-            }
+            if ($line.StartsWith('{') -and $script:operation -in @('start','add')) { Read-ControlEvent $line } else { Write-OutputLine $line }
             $script:stdout = $script:proc.StandardOutput.ReadLineAsync()
         }
         for ($i=0; $i -lt 64 -and $script:stderr -and $script:stderr.IsCompleted; $i++) {
@@ -212,7 +314,8 @@ $form.Add_FormClosing({
         [void][Windows.Forms.MessageBox]::Show('Stop the server or wait for the current command to complete before closing.','Server active')
     }
 })
-$form.Add_FormClosed({ $timer.Stop(); $timer.Dispose(); $output.Clear() })
+$form.Add_FormClosed({ $timer.Stop(); $timer.Dispose(); $output.Clear(); Clear-Pairing })
+Update-Endpoint
 Refresh-Controls
 $timer.Start()
 [void]$form.ShowDialog()
