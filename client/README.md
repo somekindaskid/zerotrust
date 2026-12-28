@@ -1,5 +1,15 @@
 # Android development client
 
+## Material 3 guided interface
+
+Dark Material 3 surfaces, lavender controls, outlined credential fields/password toggles, rounded information cards and line icons follow the supplied mockup. New users see Welcome → Connect (manual or QR) → Recovery key → Setup complete. Continuing requires a successful current-session connection check and a valid key with explicit private-save acknowledgement. Remembered pairing opens Home without claiming the server was checked on app restart; re-enter the session-only recovery key before backup/restore.
+
+Bottom navigation provides Home, Backups, Restore and Settings. Encrypted-object history is a live opaque-ID listing, not invented file names/dates or incremental snapshot history. Last-backup information is explicitly session-only. An indeterminate Material progress indicator and actual per-file counts accompany real operations; no simulated throughput, ETA or percentage. Scheduling/incremental/resume remain unavailable and are labelled accordingly. Missing recovery key routes directly to its dedicated screen with a specific explanation.
+
+Screen fade/vertical transitions and staggered content entrances respect system animator disabling. Existing view instances/inputs are retained during page switches and handled window-size/orientation changes. Pages are scrollable and centered with a 680 dp maximum content width on larger windows, replacing the earlier two-column dashboard. Back buttons and system Back navigate setup/subpages; navigation is blocked during active operations/save consent. Touch controls remain keyboard focusable, status changes use an accessibility live region. Secret fields disable saved/autofill state; no recovery-key persistence was added.
+
+Material Components 1.12.0 (Apache-2.0) and its AndroidX transitive tree are pinned by the updated app lockfile. Physical-device visual, TalkBack, keyboard/IME, rotation, QR and full picker-to-server regression checks remain necessary; compilation is not visual verification.
+
 Kotlin Android app (min SDK 26, compile/target SDK 35), no Google Play Services. Explicit system file picker; up to 20 explicitly selected files per manual batch, each up to 8 MiB, processed sequentially. Transport failures retry the identical encrypted object up to twice; unconfirmed results should be reconciled against the object list before retrying. No restart-resume or snapshot guarantee. The app encrypts filename and contents before upload and restores only after authentication, to an owner-selected destination. Recovery keys are session-only; explicitly remembered pairing credentials use Android Keystore. Do not use real files.
 
 Build requirements: JDK 17, Android SDK 35 and Gradle 8.9. From this directory run gradle :app:assembleDebug. A Gradle wrapper and dependency verification remain pending. Debug APK output: app/build/outputs/apk/debug/app-debug.apk. No release build/signing configured; the main manifest disallows cleartext. Debug build, lint and instrumentation compilation passed on Linux on 2026-12-27; device execution remains pending.

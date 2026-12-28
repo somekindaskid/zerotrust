@@ -23,18 +23,38 @@ import java.io.InputStream
 import java.util.concurrent.Executors
 import org.json.JSONObject
 import com.google.zxing.integration.android.IntentIntegrator
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.TextInputLayout
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import android.animation.ValueAnimator
+import android.view.Gravity
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var layout: LinearLayout
     private lateinit var section: LinearLayout
-    private lateinit var panels: AdaptivePanels
-    private lateinit var windowMode: TextView
+    private lateinit var pageHost: FrameLayout
+    private lateinit var navigation: BottomNavigationView
+    private lateinit var progress: LinearProgressIndicator
+    private lateinit var homeServer: TextView
+    private lateinit var homeBackup: TextView
+    private lateinit var history: LinearLayout
+    private val pages = linkedMapOf<String,LinearLayout>()
+    private val flow = SetupFlow()
+    private var currentPage = "welcome"
+    private var connectionSummary = "Not checked this session"
+    private var lastBackup = "No confirmed backup this session"
+    private var recoveryAcknowledged = false
+    private var buildingPage = "connect"
     private val controls = mutableListOf<View>()
-    private val ink = Color.rgb(232,234,237)
-    private val muted = Color.rgb(170,176,184)
-    private val panel = Color.rgb(27,29,32)
-    private val background = Color.rgb(16,17,19)
+    private val ink = Color.rgb(240,237,244)
+    private val muted = Color.rgb(196,190,204)
+    private val panel = Color.rgb(34,33,38)
+    private val background = Color.rgb(18,18,21)
+    private val lavender = Color.rgb(198,184,244)
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
     private fun rounded(color: Int, radius: Int = 16) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
@@ -60,36 +80,40 @@ class MainActivity : Activity() {
         window.navigationBarColor = background
         layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20),dp(20),dp(20),dp(28))
             setBackgroundColor(this@MainActivity.background)
         }
-        val scroll = ScrollView(this).apply { isFillViewport = true; setBackgroundColor(this@MainActivity.background); addView(layout) }
-        setContentView(scroll)
+        setContentView(layout)
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
-            scroll.setOnApplyWindowInsetsListener { view, insets ->
+            layout.setOnApplyWindowInsetsListener { view, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 view.setPadding(bars.left,bars.top,bars.right,bars.bottom)
                 insets
             }
-            scroll.requestApplyInsets()
+            layout.requestApplyInsets()
         }
         section = layout
-        label("zerotrust").apply { textSize = 34f; typeface = Typeface.DEFAULT_BOLD }
-        windowMode = label("LOCAL DEVELOPMENT  /  Compact").apply { textSize = 12f; setTextColor(muted) }
-        label("Synthetic files only. Local tunnel or verified HTTPS test endpoint.").setTextColor(muted)
-        status = label("Ready · enter server address and credentials").apply {
-            background = rounded(panel); setPadding(dp(14),dp(14),dp(14),dp(14))
+        status = label("Private backups · Development preview").apply {
+            textSize=12f; setPadding(dp(24),dp(10),dp(24),dp(8))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        panels = AdaptivePanels(this)
-        layout.addView(panels, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin=dp(14) })
-        panels.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
-            val widthDp = ((right-left)/resources.displayMetrics.density).toInt()
-            val text = "LOCAL DEVELOPMENT  /  " + WindowLayout.mode(widthDp)
-            if(windowMode.text.toString()!=text) windowMode.text=text
+        progress=LinearProgressIndicator(this).apply { isIndeterminate=true; setIndicatorColor(lavender); trackColor=panel; visibility=View.GONE }
+        layout.addView(progress,LinearLayout.LayoutParams(-1,dp(4)))
+        pageHost=FrameLayout(this)
+        layout.addView(pageHost,LinearLayout.LayoutParams(-1,0,1f))
+        navigation=BottomNavigationView(this).apply {
+            setBackgroundColor(this@MainActivity.background)
+            itemIconTintList=ColorStateList.valueOf(lavender)
+            menu.add(0,1,0,"Home").setIcon(R.drawable.ic_home)
+            menu.add(0,2,1,"Backups").setIcon(R.drawable.ic_backups)
+            menu.add(0,3,2,"Restore").setIcon(R.drawable.ic_restore)
+            menu.add(0,4,3,"Settings").setIcon(R.drawable.ic_settings)
+            setOnItemSelectedListener { item ->
+                if(busy || pending!=null) false else { showPage(listOf("home","backup","restore","settings")[item.itemId-1]); true }
+            }
         }
-        newSection("01  Connection", "Enter a complete server URL, including port. HTTP is limited to the local development tunnel.")
+        layout.addView(navigation)
+        newSection("Connect to your server", "STEP 1 OF 3\nScan your Windows pairing QR, or enter credentials below.")
         endpoint = field("Server URL (HTTPS or local tunnel)").apply { setText(ServerEndpoint.LOCAL) }
         device = field("Device ID")
         token = field("Access token",true)
@@ -107,11 +131,17 @@ class MainActivity : Activity() {
         }
         button("Test connection") { testConnection() }
         button("Verify and remember pairing") { rememberPairing() }
+        button("Continue to recovery key   →") {
+            if(!flow.connected) { status.text="Test the connection first"; return@button }
+            showPage("recovery")
+        }
         button("Forget pairing") { forgetPairing() }
-        newSection("02  Recovery", "Your recovery key stays on this phone during the session.")
+        buildingPage="recovery"
+        newSection("Set a recovery key", "STEP 2 OF 3\nThis key is required to decrypt and restore your backups.")
+        card("Use an existing key","For earlier backups, enter the same key. A new key cannot open them.")
         key = field("Recovery key (never sent to server)",true)
         button("Generate a new recovery key") {
-            AlertDialog.Builder(this).setTitle("Create a new key?")
+            MaterialAlertDialogBuilder(this).setTitle("Create a new key?")
                 .setMessage("A different key cannot open earlier backups. Save this new key privately before creating a test backup.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Generate") { _,_ -> key.setText(Vault.newKey()) }.show()
@@ -123,7 +153,23 @@ class MainActivity : Activity() {
             }
             setTextColor(ink); buttonTintList = ColorStateList.valueOf(ink); controls.add(this); section.addView(this)
         }
-        newSection("03  Backup", "Select only files you own and want to back up.")
+        card("Important","If you lose this key, your backups cannot be recovered. The server cannot reset it. Re-enter it after restarting the app.")
+        CheckBox(this).apply {
+            text="I have saved my key privately and understand it is session-only."
+            setTextColor(ink); buttonTintList=ColorStateList.valueOf(lavender)
+            setOnCheckedChangeListener { _,checked -> recoveryAcknowledged=checked }
+            controls.add(this); section.addView(this)
+        }
+        button("Continue   →") {
+            val bytes=recoveryKey(); bytes.fill(0)
+            if(!recoveryAcknowledged) { status.text="Confirm you have saved your recovery key privately"; return@button }
+            flow.recoveryReady=true
+            showPage(if(flow.connected) "complete" else "home")
+        }
+        buildingPage="backup"
+        newSection("Backups", "Create a verified encrypted backup from files you select.")
+        button("View encrypted objects / history") { showPage("history"); loadHistory() }
+        card("What to back up?","Files: up to 20 files, 8 MiB each. Folder: one ZIP, 100 entries and 8 MiB maximum.")
         selection = label("No file selected")
         button("Choose files (up to 20)") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -137,13 +183,14 @@ class MainActivity : Activity() {
             },12)
         }
         button("Review and back up chosen folder") { reviewFolder() }
-        newSection("04  Restore & manage", "Choose an encrypted object and verify it on this device.")
+        card("Manual backups","Incremental snapshots, scheduling and restart-resume are not available in this preview.")
+        buildingPage="restore"
+        newSection("Restore", "Choose an encrypted object. It is authenticated before you select a save destination.")
         button("List encrypted objects") { listObjects() }
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
         button("Delete selected object") { deleteObject() }
-        section = layout
-        label("Development only · No automatic collection").setTextColor(muted)
+        buildAdditionalPages()
         try {
             pairing.load()?.let { saved ->
                 endpoint.setText(saved.endpoint); device.setText(saved.device); token.setText(saved.token)
@@ -151,34 +198,161 @@ class MainActivity : Activity() {
             }
         } catch (_: Exception) { status.text = "Saved pairing unavailable. Forget it and explicitly enrol again." }
         refreshPairingControls()
+        for(input in listOf(endpoint,device,token)) input.addTextChangedListener(watchChange { flow.connected=false; connectionSummary="Connection details changed · test again" })
+        key.addTextChangedListener(watchChange { flow.recoveryReady=false })
+        showPage(if(pairing.exists()) "home" else "welcome",false)
     }
 
     private fun newSection(title: String, description: String) {
         section = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = rounded(panel)
-            setPadding(dp(16),dp(12),dp(16),dp(16))
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24),dp(16),dp(24),dp(32))
         }
-        panels.addView(section, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        label(title).apply { textSize = 20f; typeface = Typeface.DEFAULT_BOLD }
+        pages[buildingPage]=section
+        val wrapper=FrameLayout(this).apply { addView(section,FrameLayout.LayoutParams(-1,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL)) }
+        val scroll=ScrollView(this).apply { isFillViewport=true; addView(wrapper); visibility=View.GONE; tag=buildingPage }
+        pageHost.addView(scroll,FrameLayout.LayoutParams(-1,-1))
+        if(buildingPage in setOf("connect","recovery","complete","history")) {
+            button("←   Back") { onBackPressed() }
+        }
+        wrapper.addOnLayoutChangeListener { _,left,_,right,_,_,_,_,_ ->
+            val target=minOf(right-left,dp(680))
+            if(sectionFor(wrapper).layoutParams.width!=target) sectionFor(wrapper).layoutParams=FrameLayout.LayoutParams(target,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+        }
+        label(title).apply { textSize = 28f; typeface = Typeface.create("sans-serif-medium",Typeface.NORMAL) }
         label(description).apply { textSize = 13f; setTextColor(muted) }
     }
     private fun label(text: String) = TextView(this).apply {
         this.text = text; textSize = 15f; setTextColor(ink)
         setPadding(0,dp(7),0,dp(7)); section.addView(this)
     }
-    private fun field(hintText: String, secret: Boolean = false) = EditText(this).apply {
-        hint = hintText; setSingleLine(true); setSaveEnabled(false)
+    private fun watchChange(action:()->Unit)=object:android.text.TextWatcher {
+        override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) {}
+        override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int) { action() }
+        override fun afterTextChanged(s:android.text.Editable?) {}
+    }
+    private fun buildAdditionalPages() {
+        buildingPage="welcome"
+        newSection("zerotrust","Private, encrypted backups\nfor your Android device.")
+        section.addView(ImageView(this).apply { setImageResource(R.drawable.ic_shield); contentDescription="Private backup shield" },LinearLayout.LayoutParams(-1,dp(100)).apply { topMargin=dp(12); bottomMargin=dp(12) })
+        card("Encrypted on your device","Only your recovery key can decrypt your backup contents.")
+        card("Self-hosted","Your server, your storage. You control access.")
+        card("GrapheneOS ready","No Google Play Services. No automatic collection.")
+        label("Development preview · Use synthetic files only.").setTextColor(muted)
+        button("Get started   →") { showPage("connect") }
+        buildingPage="complete"
+        newSection("Setup complete","STEP 3 OF 3\nYour device is ready for its first test backup.")
+        label("✓").apply { textSize=72f; gravity=Gravity.CENTER; setTextColor(lavender) }
+        card("Server verified","Connection and device credentials checked this session.")
+        card("Recovery key configured","Keep your separately saved key private.")
+        button("Create first backup   →") {
+            if(flow.canFinish()) goTab(2) else { status.text="Verify connection and recovery key first"; showPage("connect") }
+        }
+        buildingPage="home"
+        newSection("zerotrust","Your private backup space")
+        homeServer=card("Server",connectionSummary)
+        card("Device",if(pairing.exists()) "Pairing saved on this device" else "Configure pairing in Settings")
+        homeBackup=card("Last backup",lastBackup)
+        button("Back up files") { goTab(2) }
+        button("Restore backup") { goTab(3) }
+        button("Enter / manage recovery key") { showPage("recovery") }
+        buildingPage="history"
+        newSection("Encrypted objects","Live server listing. Names stay encrypted; these are object IDs, not snapshot history.")
+        button("Refresh") { loadHistory() }
+        history=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        section.addView(history)
+        buildingPage="settings"
+        newSection("Settings","Connection, credentials and security")
+        button("Server and device pairing   →") { showPage("connect") }
+        button("Recovery key   →") { showPage("recovery") }
+        card("Backup schedule","Off · Automatic jobs are not implemented.")
+        card("Storage","Default server quota: 128 MiB per device. Live usage is available in your Windows dashboard.")
+        card("Security","AES-256-GCM on-device encryption. Keystore-protected pairing. No content keys on the server.")
+        card("About","zerotrust 0.1.0-dev · Development prototype. Independent security review and production recovery design remain pending.")
+        button("Forget saved pairing") { forgetPairing() }
+    }
+    private fun showPage(name:String,animate:Boolean=true) {
+        if(!pages.containsKey(name)) return
+        currentPage=name
+        for(i in 0 until pageHost.childCount) {
+            val view=pageHost.getChildAt(i)
+            view.animate().cancel(); view.visibility=if(view.tag==name) View.VISIBLE else View.GONE
+            view.alpha=1f; view.translationY=0f
+            pages[view.tag]?.let { content ->
+                for(j in 0 until content.childCount) { content.getChildAt(j).apply { animate().cancel(); alpha=1f; translationY=0f } }
+            }
+            if(view.tag==name && animate && ValueAnimator.areAnimatorsEnabled()) {
+                view.alpha=0f; view.translationY=dp(24).toFloat()
+                view.animate().alpha(1f).translationY(0f).setDuration(350).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                val content=pages[name]!!
+                for(j in 0 until minOf(content.childCount,12)) {
+                    val child=content.getChildAt(j)
+                    child.animate().cancel(); child.alpha=0f; child.translationY=dp(10).toFloat()
+                    child.animate().alpha(1f).translationY(0f).setStartDelay(j*22L).setDuration(260).start()
+                }
+            }
+        }
+        navigation.visibility=if(name in setOf("welcome","connect","recovery","complete")) View.GONE else View.VISIBLE
+        if(::homeServer.isInitialized) { homeServer.text="Server\n$connectionSummary"; homeBackup.text="Last backup\n$lastBackup" }
+        pageHost.announceForAccessibility(name.replaceFirstChar { it.uppercase() })
+    }
+    private fun goTab(id:Int) { navigation.selectedItemId=id; showPage(listOf("home","backup","restore","settings")[id-1]) }
+    private fun card(title:String,description:String)=label("$title\n$description").apply {
+        text=android.text.SpannableString("$title\n$description").apply {
+            setSpan(android.text.style.StyleSpan(Typeface.BOLD),0,title.length,0)
+            setSpan(android.text.style.ForegroundColorSpan(muted),title.length+1,length,0)
+            setSpan(android.text.style.RelativeSizeSpan(.88f),title.length+1,length,0)
+        }
+        background=rounded(panel,20); setPadding(dp(18),dp(18),dp(18),dp(18))
+        layoutParams=LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(8); bottomMargin=dp(6) }
+        setLineSpacing(dp(5).toFloat(),1f)
+    }
+    private fun recoveryKey():ByteArray {
+        return try { Vault.key(key.text.toString().trim()) } catch (_:IllegalArgumentException) {
+            showPage("recovery")
+            throw MissingRecoveryKey()
+        }
+    }
+    private class MissingRecoveryKey:IllegalStateException()
+    private fun loadHistory() {
+        val c=connection()
+        task({ objectList(c) }, { ids ->
+            controls.removeAll { control -> var parent=control.parent; var found=false; while(parent is ViewGroup) { if(parent===history) { found=true; break }; parent=parent.parent }; found }
+            history.removeAllViews()
+            val previous=section; section=history
+            if(ids.isEmpty()) card("No backups yet","Create your first encrypted backup in the Backups tab.")
+            ids.take(100).forEach { id -> button("Object ${id.take(12)}…   →") { objectId.setText(id); goTab(3) } }
+            if(ids.size>100) card("Showing first 100 objects","Use List encrypted objects in Restore to select from the complete list.")
+            section=previous
+            status.text="${ids.size} encrypted objects on server"
+        })
+    }
+    private fun sectionFor(wrapper:FrameLayout)=wrapper.getChildAt(0)
+    private fun field(hintText: String, secret: Boolean = false):EditText {
+        val container=TextInputLayout(this).apply {
+            hint=hintText; boxBackgroundMode=TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(16).toFloat(),dp(16).toFloat(),dp(16).toFloat(),dp(16).toFloat())
+            if(secret) endIconMode=TextInputLayout.END_ICON_PASSWORD_TOGGLE
+            layoutParams=LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(16); bottomMargin=dp(8) }
+        }
+        val input=TextInputEditText(container.context).apply {
+        setSingleLine(true); setSaveEnabled(false)
         setTextColor(ink); setHintTextColor(muted); textSize = 15f
-        backgroundTintList = ColorStateList.valueOf(muted); minHeight = dp(52)
+        minHeight = dp(56)
         inputType = InputType.TYPE_CLASS_TEXT or if(secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-        controls.add(this); section.addView(this)
+        controls.add(this)
+        }
+        container.addView(input); section.addView(container); return input
     }
     private fun button(title: String, action: () -> Unit) {
-        section.addView(Button(this).apply {
+        section.addView(MaterialButton(this).apply {
             text = title; isAllCaps = false; minHeight = dp(48); isFocusable = true
-            textSize = 14f; setTextColor(Color.rgb(20,22,24))
-            backgroundTintList = ColorStateList.valueOf(ink)
+            textSize = 14f; setTextColor(Color.rgb(36,27,57)); cornerRadius=dp(24)
+            val secondary=title.startsWith("←") || listOf("Forget","Choose","View","Refresh","List","Server","Recovery key","Enter /","Restore backup","Generate").any { title.startsWith(it) }
+            backgroundTintList = ColorStateList.valueOf(if(secondary) panel else lavender)
+            if(secondary) setTextColor(ink)
+            layoutParams=LinearLayout.LayoutParams(-1,dp(58)).apply { topMargin=dp(10) }
             controls.add(this)
             setOnClickListener {
                 if (busy || pending != null) status.text = "Finish the current action first"
@@ -199,28 +373,34 @@ class MainActivity : Activity() {
     }
     private fun testConnection() {
         val c = connection()
-        task({ objectList(c); Unit }, { status.text = if(c.endpoint == ServerEndpoint.LOCAL) "Local tunnel and credentials verified." else "HTTPS server and credentials verified." })
+        val start=android.os.SystemClock.elapsedRealtime()
+        task({ objectList(c); Unit }, {
+            flow.connected=true
+            connectionSummary="Verified · ${android.os.SystemClock.elapsedRealtime()-start} ms (API round trip)"
+            status.text="Connection verified. Remember pairing, then continue to recovery."
+        })
     }
     private fun rememberPairing() {
         require(!pairing.exists())
         val c = connection()
-        AlertDialog.Builder(this).setTitle("Remember this server pairing?")
+        MaterialAlertDialogBuilder(this).setTitle("Remember this server pairing?")
             .setMessage("Verify credentials at " + c.endpoint + " and save them bound to this address with Android Keystore. HTTPS uses Android certificate and hostname checks. The local tunnel does not establish a remote server identity. The recovery key is not saved.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Verify and save") { _,_ ->
                 task({
                     objectList(c)
                     pairing.save(PairingStore.Credentials(c.device,c.token,c.endpoint))
-                }, { status.text = "Credentials verified and saved for this endpoint. Recovery key remains session-only." })
+                }, { flow.connected=true; connectionSummary="Verified · pairing saved"; status.text="Pairing saved. Continue to recovery key."; showPage("recovery") })
             }.show()
     }
     private fun forgetPairing() {
-        AlertDialog.Builder(this).setTitle("Forget local pairing?")
+        MaterialAlertDialogBuilder(this).setTitle("Forget local pairing?")
             .setMessage("Removes saved credentials from this app only. Server access is not revoked and encrypted backups are not deleted.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Forget") { _,_ ->
                 task({ pairing.forget() }, {
                     endpoint.setText(ServerEndpoint.LOCAL); device.setText(""); token.setText(""); key.setText("")
+                    flow.reset(); connectionSummary="Not paired"; showPage("connect")
                     status.text = "Local pairing forgotten. Revoke the old token on your server if necessary."
                 })
             }.show()
@@ -228,7 +408,7 @@ class MainActivity : Activity() {
     private fun reviewPairingCode(text: String) {
         check(!pairing.exists() && !busy && pending == null)
         val scanned = PairingCode.parse(text)
-        AlertDialog.Builder(this).setTitle("Pair this device?")
+        MaterialAlertDialogBuilder(this).setTitle("Pair this device?")
             .setMessage("Server: ${scanned.endpoint}\nDevice: ${scanned.device}\n\nConfirm this matches your Windows GUI. The app will verify server access and save credentials with Android Keystore. This QR grants reusable access until revoked; it is not your recovery key.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Verify and pair") { _,_ ->
@@ -239,6 +419,7 @@ class MainActivity : Activity() {
                     pairing.save(PairingStore.Credentials(c.device,c.token,c.endpoint))
                 }, {
                     endpoint.setText(c.endpoint); device.setText(c.device); token.setText(c.token)
+                    flow.connected=true; connectionSummary="Verified · QR pairing saved"; showPage("recovery")
                     status.text = "QR pairing verified and saved. Recovery key remains separate."
                 })
             }.show()
@@ -247,19 +428,19 @@ class MainActivity : Activity() {
         val tree = requireNotNull(selectedFolder)
         task({ FolderBackup.inventory(contentResolver,tree) }, { items ->
             val files = items.count { !it.directory }
-            AlertDialog.Builder(this).setTitle("Back up selected folder?")
+            MaterialAlertDialogBuilder(this).setTitle("Back up selected folder?")
                 .setMessage("$files files and ${items.size-files} subfolders were found in the folder you selected. The app will read only these items and upload one encrypted ZIP (8 MiB maximum). No automatic extraction or future access.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Encrypt and upload") { _,_ ->
-                    try { backupFolder(items) } catch (_: Exception) {
-                        status.text = "Enter valid credentials and recovery key before backing up."
+                    try { backupFolder(items) } catch (e: Exception) {
+                        status.text = errorText(e)
                     }
                 }.show()
         })
     }
     private fun backupFolder(items: List<FolderBackup.Item>) {
         val c = connection()
-        val k = Vault.key(key.text.toString().trim())
+        val k = recoveryKey()
         task({
             try {
                 val data = FolderBackup.zip(items) { uri -> requireNotNull(contentResolver.openInputStream(uri)) }
@@ -272,6 +453,7 @@ class MainActivity : Activity() {
         }, { id ->
             objectId.setText(id)
             status.text = "Encrypted folder archive confirmed. Restore the object as a ZIP."
+            lastBackup="Folder archive verified · this session"
         })
     }
     private fun selectedId(): String = objectId.text.toString().trim().also { require(it.matches(Regex("[a-f0-9]{32}"))) }
@@ -293,11 +475,13 @@ class MainActivity : Activity() {
     }
     private fun <T> task(job: () -> T, done: (T) -> Unit, discard: (T) -> Unit = {}) {
         busy = true; controls.forEach { it.isEnabled = false }; status.text = "Working…"
+        progress.visibility=View.VISIBLE; navigation.isEnabled=false
         worker.execute {
             val result = runCatching(job)
             runOnUiThread {
                 busy = false
                 controls.forEach { it.isEnabled = true }
+                progress.visibility=View.GONE; navigation.isEnabled=true
                 refreshPairingControls()
                 if(isDestroyed || isFinishing) { result.getOrNull()?.let(discard); return@runOnUiThread }
                 result.onSuccess(done).onFailure { status.text = errorText(it) }
@@ -305,6 +489,7 @@ class MainActivity : Activity() {
         }
     }
     private fun errorText(e: Throwable): String = when(e) {
+        is MissingRecoveryKey -> "Enter your existing recovery key, or generate and privately save a key for your first backup."
         is PairingCode.InvalidCode -> "Not a valid zerotrust pairing QR. Nothing was saved."
         is BackupTransport.InvalidResponse -> "Server response or stored backup failed verification. Backup is unconfirmed; check the object list."
         is BackupTransport.HttpFailure -> when(e.code) {
@@ -331,14 +516,18 @@ class MainActivity : Activity() {
     }
     private data class BackupResult(val ids: List<String>, val failed: Int)
     private fun backup() {
-        val uris = selected.toList(); require(uris.isNotEmpty() && uris.size <= 20)
+        val uris = selected.toList()
+        if(uris.isEmpty()) { status.text="Choose files first, then create the backup."; return }
+        require(uris.size <= 20)
         val c = connection()
-        val k = Vault.key(key.text.toString().trim())
+        val k = recoveryKey()
         task({
             val ids = mutableListOf<String>()
             var failed = 0
             try {
                 for (uri in uris) {
+                    val number=ids.size+failed+1
+                    runOnUiThread { if(!isDestroyed) status.text="Encrypting / uploading file $number of ${uris.size} · read-back verification required" }
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     try {
                         val id = Vault.newId()
@@ -357,6 +546,7 @@ class MainActivity : Activity() {
         }, { result ->
             result.ids.lastOrNull()?.let { objectId.setText(it) }
             status.text = "${result.ids.size} of ${uris.size} encrypted backups confirmed. ${result.failed} unconfirmed; list objects before retrying."
+            if(result.ids.isNotEmpty()) lastBackup="${result.ids.size} files verified · this session"
         })
     }
     private fun listObjects() {
@@ -375,7 +565,7 @@ class MainActivity : Activity() {
         return ids
     }
     private fun restore() {
-        val id = selectedId(); val c = connection(); val k = Vault.key(key.text.toString().trim())
+        val id = selectedId(); val c = connection(); val k = recoveryKey()
         task({
             try { Vault.open(k,id,request(c,"GET",id)) } finally { k.fill(0) }
         }, { opened ->
@@ -389,7 +579,7 @@ class MainActivity : Activity() {
     }
     private fun deleteObject() {
         val id = selectedId(); val c = connection()
-        AlertDialog.Builder(this).setTitle("Permanently delete encrypted object?")
+        MaterialAlertDialogBuilder(this).setTitle("Permanently delete encrypted object?")
             .setMessage("This prototype has no trash or undo. A deleted object cannot be restored from this server.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Delete") { _,_ -> task({request(c,"DELETE",id); Unit},{status.text="Object deleted"}) }.show()
@@ -437,7 +627,19 @@ class MainActivity : Activity() {
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::panels.isInitialized) panels.requestLayout()
+        if (::pageHost.isInitialized) pageHost.requestLayout()
+    }
+    @Deprecated("Legacy Activity navigation")
+    override fun onBackPressed() {
+        if(busy || pending!=null) { status.text="Wait for the current operation or finish the save picker."; return }
+        when(currentPage) {
+            "welcome","home" -> super.onBackPressed()
+            "connect" -> showPage(if(pairing.exists()) "settings" else "welcome")
+            "recovery" -> showPage("connect")
+            "complete" -> showPage("recovery")
+            "history" -> goTab(2)
+            else -> goTab(1)
+        }
     }
     override fun onDestroy() {
         pending?.data?.fill(0); pending = null

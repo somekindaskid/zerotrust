@@ -1,0 +1,16 @@
+<resources>
+    <style name="Theme.ZeroTrust" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#C6B8F4</item>
+        <item name="colorOnPrimary">#241B39</item>
+        <item name="colorPrimaryContainer">#493B64</item>
+        <item name="colorOnPrimaryContainer">#EBDDFF</item>
+        <item name="colorSecondary">#CCC2DC</item>
+        <item name="colorSurface">#121215</item>
+        <item name="colorOnSurface">#F0EDF4</item>
+        <item name="colorOnSurfaceVariant">#C9C4D0</item>
+        <item name="android:colorBackground">#121215</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

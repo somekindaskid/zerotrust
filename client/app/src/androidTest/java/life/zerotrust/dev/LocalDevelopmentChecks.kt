@@ -25,6 +25,7 @@ class LocalDevelopmentChecks : Instrumentation() {
             checkPairing()
             checkFolder()
             checkAdaptiveLayout()
+            checkGuidedScreens()
             report.putString("stream","\nPASS: endpoint validation, credential persistence, explicit forget, archive contents, unsafe names, size bounds and adaptive layout\n")
             finish(Activity.RESULT_OK,report)
         } catch (_: Throwable) {
@@ -39,6 +40,32 @@ class LocalDevelopmentChecks : Instrumentation() {
         for (bad in listOf("http://192.168.1.5:8787","http://127.0.0.1:9000","https://user@backup.example.com","https://backup.example.com/path","https://backup.example.com?key=x","https://backup.example.com#x","https://backup.example.com:99999","ftp://backup.example.com","backup.example.com")) {
             check(runCatching { ServerEndpoint.normalize(bad) }.isFailure)
         }
+    }
+    private fun checkGuidedScreens() {
+        val flow=SetupFlow()
+        check(!flow.canFinish()); flow.connected=true; check(!flow.canFinish())
+        flow.recoveryReady=true; check(flow.canFinish()); flow.reset(); check(!flow.canFinish())
+        val activity=startActivitySync(android.content.Intent(targetContext,MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        var failure:Throwable?=null
+        runOnMainSync {
+            try {
+                fun find(view:View,text:String):android.widget.Button? {
+                    if(view is android.widget.Button && view.text.toString()==text) return view
+                    if(view is android.view.ViewGroup) for(i in 0 until view.childCount) find(view.getChildAt(i),text)?.let { return it }
+                    return null
+                }
+                val root=activity.window.decorView
+                val start=requireNotNull(find(root,"Get started   →"))
+                check(start is com.google.android.material.button.MaterialButton)
+                start.performClick()
+                val next=requireNotNull(find(root,"Continue to recovery key   →"))
+                check(next.isShown)
+                next.performClick()
+                check(next.isShown) // No connection success: cannot skip to recovery.
+            } catch(e:Throwable) { failure=e }
+            finally { activity.finish() }
+        }
+        failure?.let { throw it }
     }
     private fun checkQr() {
         val text = "zerotrust-pair-v1\nhttps://backup.example.com\n0123456789abcdef0123456789abcdef\n${Vault.newKey()}"

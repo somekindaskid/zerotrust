@@ -40,6 +40,8 @@ jobs:
           node --experimental-strip-types server/transport-test.ts "$RUNNER_TEMP/transport-test.jar"
           "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,PairingCode}.kt client/tests/PairingCodeTest.kt -include-runtime -d "$RUNNER_TEMP/pairing-test.jar"
           java -jar "$RUNNER_TEMP/pairing-test.jar"
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/SetupFlow.kt client/tests/SetupFlowTest.kt -include-runtime -d "$RUNNER_TEMP/setup-test.jar"
+          java -jar "$RUNNER_TEMP/setup-test.jar"
           curl --fail --location --silent --show-error https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o "$RUNNER_TEMP/zxing.jar"
           printf '8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  %s\n' "$RUNNER_TEMP/zxing.jar" | sha256sum --check
           "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{ServerEndpoint,PairingCode}.kt client/tests/QrInteropTest.kt -cp "$RUNNER_TEMP/zxing.jar" -include-runtime -d "$RUNNER_TEMP/qr-test.jar"

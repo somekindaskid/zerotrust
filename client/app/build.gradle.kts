@@ -7,6 +7,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     // JourneyApps calls these at runtime but omits them from its published POM.
     implementation("androidx.core:core:1.13.1")
+    implementation("com.google.android.material:material:1.12.0")
 }
 dependencyLocking { lockAllConfigurations() }
 android {
