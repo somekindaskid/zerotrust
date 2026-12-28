@@ -26,6 +26,7 @@ class LocalDevelopmentChecks : Instrumentation() {
             checkFolder()
             checkAdaptiveLayout()
             checkGuidedScreens()
+            checkRecoveryPolicy()
             report.putString("stream","\nPASS: endpoint validation, credential persistence, explicit forget, archive contents, unsafe names, size bounds and adaptive layout\n")
             finish(Activity.RESULT_OK,report)
         } catch (_: Throwable) {
@@ -40,6 +41,12 @@ class LocalDevelopmentChecks : Instrumentation() {
         for (bad in listOf("http://192.168.1.5:8787","http://127.0.0.1:9000","https://user@backup.example.com","https://backup.example.com/path","https://backup.example.com?key=x","https://backup.example.com#x","https://backup.example.com:99999","ftp://backup.example.com","backup.example.com")) {
             check(runCatching { ServerEndpoint.normalize(bad) }.isFailure)
         }
+    }
+    private fun checkRecoveryPolicy() {
+        val saved=RecoveryKeyStore(targetContext)
+        if(!saved.exists()) check(runCatching { saved.load("synthetic-binding") }.isFailure)
+        check(ThemePalette.index(-1)==0 && ThemePalette.index(999)==ThemePalette.accents.lastIndex)
+        check(ThemePalette.names.size==ThemePalette.accents.size)
     }
     private fun checkGuidedScreens() {
         val flow=SetupFlow()

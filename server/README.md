@@ -18,7 +18,11 @@ The default server listens only on loopback. An optional, explicitly configured 
 
 ## GUI HTTPS and QR pairing
 
-### Choose the storage location
+### Device list and quota
+
+While stopped, click **Devices / usage** to populate the native table with enrolled device IDs, object counts, ciphertext usage and quota. Select a row to fill the revocation ID. These are stored enrolments, not live connections. Refresh after enrolment/revocation or storage-root changes. While running, the existing authenticated local web dashboard shows current usage; offline native refresh still requires stopping.
+
+Set **Quota per device in MiB** and click **Set MiB quota** while stopped, then confirm. Valid range is 9–1,048,576 MiB. The setting is saved in `quota.json` inside the selected data root and applied to every enrolled device on the next startup; the backup API enforces it and the local dashboard uses the same quota. This is a shared default limit per device, not individually different device limits or a global disk cap. Lowering it never deletes existing objects; if usage exceeds the new limit, new uploads fail with 507 until enough space is freed. Individual objects remain limited to the existing prototype size. CLI: `npm.cmd run stats`, or `node --experimental-strip-types cli.ts quota 1024` to set 1 GiB per device. Copy quota.json with the entire storage root during migration.
 
 While stopped, use **Storage folder → Choose folder…**, select a private directory on the desired drive, and confirm. The GUI remembers the absolute path in `%LOCALAPPDATA%\zerotrust\storage-location.txt` (path only, no credentials). `ZT_DATA_DIR`, if explicitly inherited when opening the GUI, takes precedence over that preference. Otherwise the initial default remains `server\storage`. Every child operation uses the displayed root: server, enrolment, revocation and stats. The picker is disabled while any GUI command is running; stop other independently launched servers before changing roots too.
 

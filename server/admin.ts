@@ -4,7 +4,6 @@ import {readdir, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
 
 const idPattern = /^[a-f0-9]{32}$/;
-const quota = 128 * 1024 * 1024;
 const sha = (value: string) => createHash('sha256').update(value).digest();
 export async function storageStats(root: string, devices: Record<string,string>) {
   const rows: {device:string, objects:number, bytes:number}[] = [];
@@ -20,7 +19,7 @@ export async function storageStats(root: string, devices: Record<string,string>)
   }
   return rows;
 }
-export function createAdminServer(root: string, devices: Record<string,string>, password: string, isBackupListening: ()=>boolean) {
+export function createAdminServer(root: string, devices: Record<string,string>, password: string, isBackupListening: ()=>boolean, quota=128*1024*1024) {
   if(!/^[A-Za-z0-9_-]{43}$/.test(password)) throw new Error('Invalid dashboard credential');
   const expected = sha('Basic '+Buffer.from('operator:'+password).toString('base64'));
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{

@@ -169,5 +169,11 @@ test('GUI enrolment returns QR only over private process output, persists hash a
     assert.match(devices[event.device],/^[a-f0-9]{64}$/);
     assert.equal((await command(['revoke',event.device])).code,0);
     assert.deepEqual(JSON.parse(await readFile(join(root,'devices.json'),'utf8')),{});
+    assert.equal((await command(['quota','0'])).code,1);
+    assert.equal((await command(['quota','64'])).code,0);
+    const stats=await command(['stats','--gui']);
+    assert.equal(stats.code,0);
+    assert.deepEqual(JSON.parse(stats.output),{event:'devices',quota:64*1048576,devices:[]});
+    assert.deepEqual(JSON.parse(await readFile(join(root,'quota.json'),'utf8')),{bytes:64*1048576});
   } finally {await rm(root,{recursive:true,force:true});}
 });

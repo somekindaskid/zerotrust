@@ -24,10 +24,10 @@ object FolderBackup {
         require(base !in setOf("CON","PRN","AUX","NUL") && !base.matches(Regex("(COM|LPT)[1-9]")))
         return name
     }
-    fun inventory(resolver: ContentResolver, tree: Uri): List<Item> {
+    fun inventory(resolver: ContentResolver, tree: Uri, parentId:String = DocumentsContract.getTreeDocumentId(tree)): List<Item> {
         require(DocumentsContract.isTreeUri(tree))
         val items = mutableListOf<Item>()
-        val visited = mutableSetOf(DocumentsContract.getTreeDocumentId(tree))
+        val visited = mutableSetOf(parentId)
         val paths = mutableSetOf<String>()
         fun visit(parent: String, prefix: String, depth: Int) {
             require(depth <= MAX_DEPTH)
@@ -48,7 +48,7 @@ object FolderBackup {
                 }
             }
         }
-        visit(DocumentsContract.getTreeDocumentId(tree),"",0)
+        visit(parentId,"",0)
         return items.toList()
     }
     fun zip(items: List<Item>, open: (Uri)->InputStream): ByteArray {

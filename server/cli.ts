@@ -2,7 +2,7 @@ import {mkdir, readFile, writeFile, rename, unlink, readdir, stat} from 'node:fs
 import {join, resolve} from 'node:path';
 import {randomBytes, createHash, randomUUID} from 'node:crypto';
 import {createBackupServer} from './server.ts';
-import {createAdminServer} from './admin.ts';
+import {createAdminServer,storageStats} from './admin.ts';
 import type {Server} from 'node:http';
 import {createInterface} from 'node:readline';
 import {loadHttpsConfig} from './https-config.ts';
@@ -12,6 +12,7 @@ const root = resolve(process.env.ZT_DATA_DIR || './storage');
 const config = join(root, 'devices.json');
 const lock = join(root,'operator.lock');
 const data = join(root, 'objects');
+const quotaFile=join(root,'quota.json');
 const idPattern = /^[a-f0-9]{32}$/;
 await mkdir(root,{recursive:true});
 async function load(): Promise<Record<string,string>> {
@@ -34,7 +35,18 @@ async function main() {
   try {
     const cmd = process.argv[2];
     const devices = await load();
-    if (cmd === 'add') {
+    let quota=128*1024*1024;
+    try { quota=JSON.parse(await readFile(quotaFile,'utf8')).bytes; }
+    catch(e) { if((e as NodeJS.ErrnoException).code!=='ENOENT') throw e; }
+    if(!Number.isSafeInteger(quota) || quota<9*1024*1024 || quota>1048576*1024*1024) throw new Error('Invalid stored quota');
+    if(cmd==='quota') {
+      const mib=Number(process.argv[3]);
+      if(!Number.isSafeInteger(mib)||mib<9||mib>1048576) throw new Error('Quota must be 9–1048576 MiB per device');
+      const tmp=quotaFile+'.'+randomUUID();
+      try { await writeFile(tmp,JSON.stringify({bytes:mib*1048576}),{flag:'wx',mode:0o600,flush:true}); await rename(tmp,quotaFile); }
+      finally {await unlink(tmp).catch(()=>{});}
+      console.log('Per-device quota saved. Existing objects retained. Restart server to apply.');
+    } else if (cmd === 'add') {
       const gui = process.argv.includes('--gui');
       const endpoint = gui ? normalizePairingEndpoint(process.env.ZT_PAIR_ENDPOINT || '') : undefined;
       const id = randomBytes(16).toString('hex'), token = randomBytes(32).toString('base64url');
@@ -48,6 +60,9 @@ async function main() {
       if (!idPattern.test(id) || !Object.hasOwn(devices,id)) throw new Error('Unknown device');
       delete devices[id]; await save(devices); console.log('Access revoked; ciphertext retained.');
     } else if (cmd === 'stats') {
+      if(process.argv.includes('--gui')) {
+        console.log(JSON.stringify({event:'devices',quota,devices:await storageStats(data,devices)}));return;
+      }
       for (const id of Object.keys(devices)) {
         const dir = join(data,id);
         const names = (await readdir(dir).catch(e=>{if(e.code==='ENOENT')return [];throw e;})).filter(x=>idPattern.test(x));
@@ -58,10 +73,10 @@ async function main() {
       if (!Object.keys(devices).length) throw new Error('Create a development device first');
       // Validate before opening any listener. Never fall back to HTTP on TLS failure.
       const https = process.env.ZT_HTTPS_CONFIG ? await loadHttpsConfig(resolve(process.env.ZT_HTTPS_CONFIG)) : undefined;
-      const server = await createBackupServer(data, devices,undefined,https?.tls);
+      const server = await createBackupServer(data, devices,quota,https?.tls);
       if (https?.tls.key instanceof Buffer) https.tls.key.fill(0);
       const password = randomBytes(32).toString('base64url');
-      const admin = createAdminServer(data,devices,password,()=>server.listening);
+      const admin = createAdminServer(data,devices,password,()=>server.listening,quota);
       const listen = (s:Server,port:number,host='127.0.0.1') => new Promise<void>((ok,fail)=>{
         s.once('error',fail);
         s.listen(port,host,()=>{s.removeListener('error',fail);ok();});

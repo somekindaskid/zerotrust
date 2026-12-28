@@ -76,7 +76,7 @@ function New-Action($parent,$text,$width) {
 $start = New-Action $actions 'Start server' 115
 $stop = New-Action $actions 'Stop server' 115
 $add = New-Action $actions 'Enrol device' 115
-$stats = New-Action $actions 'Storage stats' 115
+$stats = New-Action $actions 'Devices / usage' 130
 $dashboard = New-Action $actions 'Web dashboard' 140
 $showQr = New-Action $actions 'Pairing QR' 115
 $settings = New-Object Windows.Forms.FlowLayoutPanel
@@ -130,6 +130,14 @@ $id.ForeColor = $form.ForeColor
 $devices.Controls.Add($id)
 $revoke = New-Action $devices 'Revoke device ID' 155
 $clear = New-Action $devices 'Clear output' 115
+$quota = New-Object Windows.Forms.NumericUpDown
+$quota.Minimum = 9
+$quota.Maximum = 1048576
+$quota.Value = 128
+$quota.Width = 100
+$quota.AccessibleName = 'Quota per device in MiB'
+$devices.Controls.Add($quota)
+$saveQuota = New-Action $devices 'Set MiB quota' 130
 $output = New-Object Windows.Forms.TextBox
 $output.Dock = 'Fill'
 $output.Multiline = $true
@@ -140,6 +148,22 @@ $output.BackColor = [Drawing.Color]::FromArgb(26,28,31)
 $output.ForeColor = $form.ForeColor
 $output.Font = New-Object Drawing.Font('Consolas',10)
 $root.Controls.Add($output,0,6)
+$deviceList = New-Object Windows.Forms.ListView
+$deviceList.View = 'Details'
+$deviceList.FullRowSelect = $true
+$deviceList.Height = 130
+$deviceList.Dock = 'Bottom'
+[void]$deviceList.Columns.Add('Enrolled device (not live status)',300)
+[void]$deviceList.Columns.Add('Objects',75)
+[void]$deviceList.Columns.Add('Stored MiB',110)
+[void]$deviceList.Columns.Add('Quota MiB',110)
+$root.Controls.Remove($output)
+$dataPanel = New-Object Windows.Forms.Panel
+$dataPanel.Dock = 'Fill'
+$dataPanel.Controls.Add($output)
+$dataPanel.Controls.Add($deviceList)
+$root.Controls.Add($dataPanel,0,6)
+$deviceList.Add_SelectedIndexChanged({ if($deviceList.SelectedItems.Count -gt 0) { $id.Text = $deviceList.SelectedItems[0].Text } })
 $footer = New-Object Windows.Forms.Label
 $footer.Dock = 'Fill'
 $footer.Text = 'PRIVATE LOCAL CONSOLE - may contain credentials. Do not share screenshots. Synthetic data only.'
@@ -175,6 +199,17 @@ function Read-ControlEvent([string]$line) {
     if ($eventData.event -eq 'ready' -and $script:operation -eq 'start') {
         $script:ready = $true
         if (!$script:stopping) { $status.Text = 'ONLINE | ' + $eventData.endpoint }
+    } elseif ($eventData.event -eq 'devices' -and $script:operation -eq 'stats') {
+        $deviceList.Items.Clear()
+        $quota.Value = [decimal]($eventData.quota/1048576)
+        foreach($row in $eventData.devices) {
+            $item = New-Object Windows.Forms.ListViewItem([string]$row.device)
+            [void]$item.SubItems.Add([string]$row.objects)
+            [void]$item.SubItems.Add(('{0:N2}' -f ($row.bytes/1048576)))
+            [void]$item.SubItems.Add(('{0:N0}' -f ($eventData.quota/1048576)))
+            [void]$deviceList.Items.Add($item)
+        }
+        Write-OutputLine 'Device list refreshed. These are stored enrolments, not connected-device status.'
     } elseif ($eventData.event -eq 'enrolled' -and $script:operation -eq 'add') {
         $size = [int]$eventData.qr.size
         if ($size -lt 21 -or $size -gt 177 -or $eventData.qr.data.Count -ne ($size*$size)) { throw 'Invalid pairing matrix' }
@@ -212,13 +247,15 @@ function Refresh-Controls {
     $browse.Enabled = $idle -and $httpsMode.Checked
     $pairEndpoint.Enabled = $idle
     $chooseStorage.Enabled = $idle
+    $quota.Enabled = $idle
+    $saveQuota.Enabled = $idle
     $showQr.Enabled = $null -ne $script:pairingImage
     $stop.Enabled = !$idle -and $script:operation -eq 'start' -and !$script:stopping -and $script:ready
     $dashboard.Enabled = !$idle -and $script:operation -eq 'start' -and $script:ready -and !$script:stopping
 }
 function Launch-Operation([string]$operation,[string]$deviceId = '') {
     if ($null -ne $script:proc) { return }
-    if ($operation -notin @('start','add','stats','revoke')) { return }
+    if ($operation -notin @('start','add','stats','revoke','quota')) { return }
     if ($operation -eq 'revoke' -and $deviceId -cnotmatch '^[a-f0-9]{32}$') { return }
     try {
         $output.Clear()
@@ -228,6 +265,8 @@ function Launch-Operation([string]$operation,[string]$deviceId = '') {
         $info.Arguments = '--experimental-strip-types cli.ts ' + $operation
         if ($operation -eq 'start') { $info.Arguments += ' --gui' }
         if ($operation -eq 'revoke') { $info.Arguments += ' ' + $deviceId }
+        if ($operation -eq 'stats') { $info.Arguments += ' --gui' }
+        if ($operation -eq 'quota') { $info.Arguments += ' ' + [string][int]$quota.Value }
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true
         $info.RedirectStandardOutput = $true
@@ -259,6 +298,9 @@ function Launch-Operation([string]$operation,[string]$deviceId = '') {
     Refresh-Controls
 }
 $start.Add_Click({ Launch-Operation 'start' })
+$saveQuota.Add_Click({
+    if([Windows.Forms.MessageBox]::Show('Set this storage root quota per device? Existing objects will not be deleted. Lowering below usage blocks new uploads until space is available.','Storage quota','YesNo','Question') -eq 'Yes') { Launch-Operation 'quota' }
+})
 $chooseStorage.Add_Click({
     if ($script:proc) { return }
     $picker = New-Object Windows.Forms.FolderBrowserDialog
@@ -274,6 +316,7 @@ $chooseStorage.Add_Click({
         [void][IO.Directory]::CreateDirectory($parent)
         [IO.File]::WriteAllText($preferencesPath,$chosen)
         Clear-Pairing
+        $deviceList.Items.Clear()
         $storagePath.Text = $chosen
         $output.Clear()
         $status.Text = 'OFFLINE | Storage location selected'
@@ -334,7 +377,7 @@ $timer.Add_Tick({
         for ($i=0; $i -lt 64 -and $script:stdout -and $script:stdout.IsCompleted; $i++) {
             $line = $script:stdout.GetAwaiter().GetResult()
             if ($null -eq $line) { $script:stdout = $null; break }
-            if ($line.StartsWith('{') -and $script:operation -in @('start','add')) { Read-ControlEvent $line } else { Write-OutputLine $line }
+            if ($line.StartsWith('{') -and $script:operation -in @('start','add','stats')) { Read-ControlEvent $line } else { Write-OutputLine $line }
             $script:stdout = $script:proc.StandardOutput.ReadLineAsync()
         }
         for ($i=0; $i -lt 64 -and $script:stderr -and $script:stderr.IsCompleted; $i++) {

@@ -49,12 +49,23 @@ class MainActivity : Activity() {
     private var lastBackup = "No confirmed backup this session"
     private var recoveryAcknowledged = false
     private var buildingPage = "connect"
+    private val recoveryStore by lazy { RecoveryKeyStore(this) }
+    private var authentication:android.os.CancellationSignal?=null
+    private var authenticating=false
+    private var pendingKeyAction:(()->Unit)?=null
+    private val appearance by lazy { getSharedPreferences("appearance",MODE_PRIVATE) }
+    private var motionEnabled=true
+    private var themeAnimation:ValueAnimator?=null
+    private var explorerTree:Uri?=null
+    private val explorerTrail=mutableListOf<Pair<String,String>>()
+    private lateinit var explorerRows:LinearLayout
+    private lateinit var explorerPath:TextView
     private val controls = mutableListOf<View>()
     private val ink = Color.rgb(240,237,244)
     private val muted = Color.rgb(196,190,204)
     private val panel = Color.rgb(34,33,38)
     private val background = Color.rgb(18,18,21)
-    private val lavender = Color.rgb(198,184,244)
+    private var lavender = Color.rgb(198,184,244)
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
     private fun rounded(color: Int, radius: Int = 16) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
@@ -68,6 +79,7 @@ class MainActivity : Activity() {
     private lateinit var selection: TextView
     private var selected: List<Uri> = emptyList()
     private var selectedFolder: Uri? = null
+    private var selectedFolderId:String?=null
     private val pairing by lazy { PairingStore(this) }
     private var pending: Vault.Opened? = null
     private var busy = false
@@ -75,6 +87,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lavender=ThemePalette.accents[ThemePalette.index(appearance.getInt("palette",0))]
+        motionEnabled=appearance.getBoolean("motion",true)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.statusBarColor = background
         window.navigationBarColor = background
@@ -109,7 +123,7 @@ class MainActivity : Activity() {
             menu.add(0,3,2,"Restore").setIcon(R.drawable.ic_restore)
             menu.add(0,4,3,"Settings").setIcon(R.drawable.ic_settings)
             setOnItemSelectedListener { item ->
-                if(busy || pending!=null) false else { showPage(listOf("home","backup","restore","settings")[item.itemId-1]); true }
+                if(busy || authenticating || pending!=null) false else { showPage(listOf("home","backup","restore","settings")[item.itemId-1]); true }
             }
         }
         layout.addView(navigation)
@@ -140,6 +154,14 @@ class MainActivity : Activity() {
         newSection("Set a recovery key", "STEP 2 OF 3\nThis key is required to decrypt and restore your backups.")
         card("Use an existing key","For earlier backups, enter the same key. A new key cannot open them.")
         key = field("Recovery key (never sent to server)",true)
+        button("Unlock saved recovery key") { authenticateKeyAction { unlockRecovery() } }
+        button("Save key securely on this device") { saveRecovery() }
+        button("Lock recovery key now") { lockRecovery() }
+        button("Remove saved recovery key") {
+            MaterialAlertDialogBuilder(this).setTitle("Remove the on-device copy?")
+                .setMessage("This does not delete backups. You will need your separately saved recovery key to restore them.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Remove") { _,_ -> recoveryStore.forget(); lockRecovery(); status.text="On-device recovery copy removed." }.show()
+        }
         button("Generate a new recovery key") {
             MaterialAlertDialogBuilder(this).setTitle("Create a new key?")
                 .setMessage("A different key cannot open earlier backups. Save this new key privately before creating a test backup.")
@@ -153,9 +175,9 @@ class MainActivity : Activity() {
             }
             setTextColor(ink); buttonTintList = ColorStateList.valueOf(ink); controls.add(this); section.addView(this)
         }
-        card("Important","If you lose this key, your backups cannot be recovered. The server cannot reset it. Re-enter it after restarting the app.")
+        card("Important","Keep a separate private copy. Optional device storage cannot survive app reset, phone loss or Keystore invalidation. The server cannot reset your key.")
         CheckBox(this).apply {
-            text="I have saved my key privately and understand it is session-only."
+            text="I have saved a separate recovery copy privately."
             setTextColor(ink); buttonTintList=ColorStateList.valueOf(lavender)
             setOnCheckedChangeListener { _,checked -> recoveryAcknowledged=checked }
             controls.add(this); section.addView(this)
@@ -183,6 +205,9 @@ class MainActivity : Activity() {
             },12)
         }
         button("Review and back up chosen folder") { reviewFolder() }
+        button("Browse a selected folder") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) },13)
+        }
         card("Manual backups","Incremental snapshots, scheduling and restart-resume are not available in this preview.")
         buildingPage="restore"
         newSection("Restore", "Choose an encrypted object. It is authenticated before you select a save destination.")
@@ -265,11 +290,31 @@ class MainActivity : Activity() {
         newSection("Settings","Connection, credentials and security")
         button("Server and device pairing   →") { showPage("connect") }
         button("Recovery key   →") { showPage("recovery") }
+        button("Appearance and animated themes   →") { chooseTheme() }
+        CheckBox(this).apply {
+            text="Animated transitions and theme changes"; isChecked=motionEnabled; setTextColor(ink)
+            setOnCheckedChangeListener { _,checked -> motionEnabled=checked; appearance.edit().putBoolean("motion",checked).apply(); if(!checked) themeAnimation?.end() }
+            controls.add(this); section.addView(this)
+        }
         card("Backup schedule","Off · Automatic jobs are not implemented.")
         card("Storage","Default server quota: 128 MiB per device. Live usage is available in your Windows dashboard.")
         card("Security","AES-256-GCM on-device encryption. Keystore-protected pairing. No content keys on the server.")
         card("About","zerotrust 0.1.0-dev · Development prototype. Independent security review and production recovery design remain pending.")
         button("Forget saved pairing") { forgetPairing() }
+        buildingPage="explorer"
+        newSection("File explorer","Only the folder you explicitly select is visible. Tap a file to select it for backup; no files are opened or uploaded automatically.")
+        explorerPath=label("Selected folder")
+        button("↑   Parent folder") { if(explorerTrail.size>1) { explorerTrail.removeAt(explorerTrail.lastIndex); refreshExplorer() } }
+        button("Select current folder for backup") {
+            val tree=requireNotNull(explorerTree)
+            selectedFolder=tree
+            selectedFolderId=explorerTrail.last().first
+            selected=emptyList()
+            selection.text="Selected folder: ${explorerTrail.last().second} · review before upload"
+            goTab(2)
+        }
+        explorerRows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        section.addView(explorerRows)
     }
     private fun showPage(name:String,animate:Boolean=true) {
         if(!pages.containsKey(name)) return
@@ -281,7 +326,7 @@ class MainActivity : Activity() {
             pages[view.tag]?.let { content ->
                 for(j in 0 until content.childCount) { content.getChildAt(j).apply { animate().cancel(); alpha=1f; translationY=0f } }
             }
-            if(view.tag==name && animate && ValueAnimator.areAnimatorsEnabled()) {
+            if(view.tag==name && animate && motionEnabled && ValueAnimator.areAnimatorsEnabled()) {
                 view.alpha=0f; view.translationY=dp(24).toFloat()
                 view.animate().alpha(1f).translationY(0f).setDuration(350).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
                 val content=pages[name]!!
@@ -314,6 +359,90 @@ class MainActivity : Activity() {
         }
     }
     private class MissingRecoveryKey:IllegalStateException()
+    private fun recoveryBinding():String {
+        val saved=checkNotNull(pairing.load()) { "Save and verify server pairing first" }
+        return "zerotrust-recovery-v1\n${saved.endpoint}\n${saved.device}"
+    }
+    private fun saveRecovery() {
+        if(recoveryStore.exists()) { status.text="A key is already stored. Remove it explicitly before replacing it."; return }
+        if(!recoveryAcknowledged) { status.text="Confirm you have kept a separate private recovery copy first."; return }
+        recoveryBinding()
+        val bytes=recoveryKey(); bytes.fill(0)
+        MaterialAlertDialogBuilder(this).setTitle("Protect a copy on this device?")
+            .setMessage("Android Keystore will require device authentication to save/unlock this copy. Keep a separate recovery key: app reset, lock changes or phone loss can make this copy unavailable.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Authenticate and save") { _,_ ->
+                authenticateKeyAction {
+                    val secret=recoveryKey()
+                    try { recoveryStore.save(secret,recoveryBinding()); status.text="Recovery copy protected by Android Keystore. Keep your separate copy." }
+                    finally { secret.fill(0) }
+                }
+            }.show()
+    }
+    private fun unlockRecovery() {
+        val bytes=recoveryStore.load(recoveryBinding())
+        try { key.setText(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)); status.text="Recovery key unlocked for this foreground session." }
+        finally { bytes.fill(0) }
+    }
+    private fun lockRecovery() { key.setText(""); flow.recoveryReady=false; status.text="Recovery key locked." }
+    private fun authenticateKeyAction(action:()->Unit) {
+        if(!recoveryStore.supported()) { status.text="Set a secure Android PIN/password first. Manual recovery-key entry remains available."; return }
+        recoveryBinding()
+        authenticating=true; pendingKeyAction=action
+        if(Build.VERSION.SDK_INT>=30) {
+            authentication=android.os.CancellationSignal()
+            android.hardware.biometrics.BiometricPrompt.Builder(this)
+                .setTitle("Unlock zerotrust recovery key")
+                .setSubtitle("Authenticate with your device lock or strong biometric")
+                .setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                .build().authenticate(authentication!!,mainExecutor,object:android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result:android.hardware.biometrics.BiometricPrompt.AuthenticationResult) { finishKeyAuthentication(true) }
+                    override fun onAuthenticationError(code:Int,message:CharSequence) { finishKeyAuthentication(false) }
+                })
+        } else {
+            val intent=getSystemService(android.app.KeyguardManager::class.java).createConfirmDeviceCredentialIntent("zerotrust recovery key","Confirm your device lock to protect or unlock your recovery copy")
+            if(intent==null) finishKeyAuthentication(false) else startActivityForResult(intent,14)
+        }
+    }
+    private fun finishKeyAuthentication(success:Boolean) {
+        authenticating=false; authentication=null
+        val action=pendingKeyAction; pendingKeyAction=null
+        if(!success || isDestroyed || isFinishing) { status.text="Device authentication cancelled. Stored key unchanged."; return }
+        try { action?.invoke() } catch (_:Exception) { status.text="Protected key unavailable. Retry authentication, or use your separate recovery key. Nothing was silently reset." }
+    }
+    private fun refreshExplorer() {
+        val tree=requireNotNull(explorerTree); val parent=explorerTrail.last().first
+        task({ SelectedFolderExplorer.list(contentResolver,tree,parent) }, { entries ->
+            controls.removeAll { control -> var p=control.parent; var found=false; while(p is ViewGroup) { if(p===explorerRows) { found=true; break }; p=p.parent }; found }
+            explorerRows.removeAllViews(); explorerPath.text=explorerTrail.joinToString(" / ") { it.second }
+            val previous=section; section=explorerRows
+            if(entries.isEmpty()) card("Empty folder","There are no readable items in this selected folder.")
+            entries.forEach { entry -> button((if(entry.directory) "▣  " else "▤  ")+entry.name+(if(entry.directory) "   →" else "\n"+(entry.size?.let { "$it bytes" } ?: "Size unknown"))) {
+                if(entry.directory) {
+                    check(explorerTrail.size<32 && explorerTrail.none { it.first==entry.id })
+                    explorerTrail.add(entry.id to entry.name); refreshExplorer()
+                } else {
+                    selected=listOf(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,entry.id)); selectedFolder=null
+                    selection.text="1 file selected: ${entry.name} · not uploaded"; goTab(2)
+                }
+            } }
+            section=previous; status.text="${entries.size} entries · selected folder only"
+        })
+    }
+    private fun chooseTheme() {
+        MaterialAlertDialogBuilder(this).setTitle("Animated accent theme")
+            .setItems(ThemePalette.names) { _,which ->
+                appearance.edit().putInt("palette",which).apply()
+                themeAnimation?.cancel()
+                val target=ThemePalette.accents[which]
+                if(motionEnabled && ValueAnimator.areAnimatorsEnabled()) {
+                    themeAnimation=ValueAnimator.ofArgb(lavender,target).apply { duration=650; addUpdateListener { applyAccent(it.animatedValue as Int) }; start() }
+                } else applyAccent(target)
+            }.show()
+    }
+    private fun applyAccent(color:Int) {
+        lavender=color; progress.setIndicatorColor(color); navigation.itemIconTintList=ColorStateList.valueOf(color)
+        for(control in controls) if(control is MaterialButton && control.tag=="primary") control.backgroundTintList=ColorStateList.valueOf(color)
+    }
     private fun loadHistory() {
         val c=connection()
         task({ objectList(c) }, { ids ->
@@ -352,10 +481,11 @@ class MainActivity : Activity() {
             val secondary=title.startsWith("←") || listOf("Forget","Choose","View","Refresh","List","Server","Recovery key","Enter /","Restore backup","Generate").any { title.startsWith(it) }
             backgroundTintList = ColorStateList.valueOf(if(secondary) panel else lavender)
             if(secondary) setTextColor(ink)
+            tag=if(secondary) "secondary" else "primary"
             layoutParams=LinearLayout.LayoutParams(-1,dp(58)).apply { topMargin=dp(10) }
             controls.add(this)
             setOnClickListener {
-                if (busy || pending != null) status.text = "Finish the current action first"
+                if (busy || authenticating || pending != null) status.text = "Finish the current action first"
                 else try { action() } catch (e: Exception) { status.text = errorText(e) }
             }
         })
@@ -395,10 +525,10 @@ class MainActivity : Activity() {
     }
     private fun forgetPairing() {
         MaterialAlertDialogBuilder(this).setTitle("Forget local pairing?")
-            .setMessage("Removes saved credentials from this app only. Server access is not revoked and encrypted backups are not deleted.")
+            .setMessage("Removes saved pairing and its on-device recovery-key copy. Keep your separate recovery key first. Server access is not revoked and encrypted backups are not deleted.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Forget") { _,_ ->
-                task({ pairing.forget() }, {
+                task({ recoveryStore.forget(); pairing.forget() }, {
                     endpoint.setText(ServerEndpoint.LOCAL); device.setText(""); token.setText(""); key.setText("")
                     flow.reset(); connectionSummary="Not paired"; showPage("connect")
                     status.text = "Local pairing forgotten. Revoke the old token on your server if necessary."
@@ -426,7 +556,8 @@ class MainActivity : Activity() {
     }
     private fun reviewFolder() {
         val tree = requireNotNull(selectedFolder)
-        task({ FolderBackup.inventory(contentResolver,tree) }, { items ->
+        val parent=selectedFolderId ?: android.provider.DocumentsContract.getTreeDocumentId(tree)
+        task({ FolderBackup.inventory(contentResolver,tree,parent) }, { items ->
             val files = items.count { !it.directory }
             MaterialAlertDialogBuilder(this).setTitle("Back up selected folder?")
                 .setMessage("$files files and ${items.size-files} subfolders were found in the folder you selected. The app will read only these items and upload one encrypted ZIP (8 MiB maximum). No automatic extraction or future access.")
@@ -586,6 +717,15 @@ class MainActivity : Activity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==14) { finishKeyAuthentication(resultCode==RESULT_OK); return }
+        if(requestCode==13 && resultCode==RESULT_OK) {
+            explorerTree=data?.data
+            explorerTree?.let { tree ->
+                explorerTrail.clear(); explorerTrail.add(android.provider.DocumentsContract.getTreeDocumentId(tree) to "Selected folder")
+                showPage("explorer"); refreshExplorer()
+            }
+            return
+        }
         val scan = IntentIntegrator.parseActivityResult(requestCode,resultCode,data)
         if (scan != null) {
             val contents = scan.contents
@@ -610,6 +750,7 @@ class MainActivity : Activity() {
         }
         if(requestCode == 12 && resultCode == RESULT_OK) {
             selectedFolder = data?.data
+            selectedFolderId=null
             selected = emptyList()
             selection.text = if (selectedFolder == null) "No folder selected" else "Folder selected · review before upload"
         }
@@ -638,13 +779,20 @@ class MainActivity : Activity() {
             "recovery" -> showPage("connect")
             "complete" -> showPage("recovery")
             "history" -> goTab(2)
+            "explorer" -> if(explorerTrail.size>1) { explorerTrail.removeAt(explorerTrail.lastIndex); refreshExplorer() } else goTab(2)
             else -> goTab(1)
         }
     }
     override fun onDestroy() {
+        authentication?.cancel(); pendingKeyAction=null; themeAnimation?.cancel()
         pending?.data?.fill(0); pending = null
         selected = emptyList(); selectedFolder = null
         worker.shutdownNow()
         super.onDestroy()
+    }
+    override fun onStop() {
+        super.onStop()
+        if(!authenticating && ::key.isInitialized) { key.setText(""); flow.recoveryReady=false }
+        themeAnimation?.end()
     }
 }
