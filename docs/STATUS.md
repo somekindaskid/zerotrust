@@ -1,5 +1,10 @@
 # Project status — 2026-11-25
 
+## Windows GUI storage selection — 2026-12-28
+
+- Added stopped-only folder picker, visible absolute storage root and local path preference under LocalApplicationData. Every GUI child operation explicitly receives the displayed root as ZT_DATA_DIR; inherited environment overrides the saved default at launch. New selection clears the old in-memory QR to avoid namespace confusion. Confirmation explains that storage includes enrolments/objects and no data is migrated or deleted. Full-root offline copy guidance in server README. No dependency added.
+- Verification: PowerShell 7.4.6 syntax parser PASS, `npm test` PASS all 6 tests on Linux Node22.16, `python3 server/package-windows.py` PASS archive generation/integrity and secret/config exclusion assertions, `git diff --check` PASS. Windows FolderBrowserDialog/runtime and NTFS permission testing require the user's Windows machine. No claim of automatic migration.
+
 ## Material 3 guided Android UI — 2026-12-28
 
 - Replaced the all-in-one dashboard with mockup-inspired dark/lavender Material 3 screens: welcome, connection/QR, recovery and completion, plus Home/Backups/Restore/Settings bottom navigation. Material buttons, outlined password-toggle fields, dialogs, progress indicator, rounded text cards and bundled vector navigation/shield icons. Centered scrollable 680 dp page cap replaces the prior two-column dashboard while retaining input views through page switches/handled configuration changes.

@@ -12,6 +12,15 @@ $script:stopping = $false
 $script:ready = $false
 $script:pairingImage = $null
 $script:pairingDevice = ''
+$preferencesPath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'zerotrust\storage-location.txt'
+$initialStorage = Join-Path $PSScriptRoot 'storage'
+if ($env:ZT_DATA_DIR) { $initialStorage = [IO.Path]::GetFullPath($env:ZT_DATA_DIR) }
+elseif (Test-Path -LiteralPath $preferencesPath -PathType Leaf) {
+    try {
+        $savedStorage = [IO.File]::ReadAllText($preferencesPath).Trim()
+        if ([IO.Path]::IsPathRooted($savedStorage)) { $initialStorage = $savedStorage }
+    } catch { [void][Windows.Forms.MessageBox]::Show('Saved storage selection could not be read. Check the displayed location before starting.','Storage selection') }
+}
 $node = Get-Command node.exe -ErrorAction SilentlyContinue
 if (!$node) {
     [void][Windows.Forms.MessageBox]::Show('Install Node.js 22.16 or newer, then reopen zerotrust.','Node.js required')
@@ -29,8 +38,9 @@ $root = New-Object Windows.Forms.TableLayoutPanel
 $root.Dock = 'Fill'
 $root.Padding = New-Object Windows.Forms.Padding(20)
 $root.ColumnCount = 1
-$root.RowCount = 7
+$root.RowCount = 8
 $root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,58)))
+$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
 $root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
 $root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
 $root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
@@ -52,7 +62,7 @@ $actions = New-Object Windows.Forms.FlowLayoutPanel
 $actions.Dock = 'Fill'
 $actions.WrapContents = $false
 $actions.AutoScroll = $true
-$root.Controls.Add($actions,0,3)
+$root.Controls.Add($actions,0,4)
 function New-Action($parent,$text,$width) {
     $b = New-Object Windows.Forms.Button
     $b.Text = $text
@@ -90,11 +100,27 @@ $pairEndpoint.Width = 260
 $pairEndpoint.AccessibleName = 'Public server URL for pairing QR'
 $pairEndpoint.Text = 'http://127.0.0.1:8787'
 $settings.Controls.Add($pairEndpoint)
+$storageRow = New-Object Windows.Forms.FlowLayoutPanel
+$storageRow.Dock = 'Fill'
+$storageRow.AutoScroll = $true
+$storageRow.WrapContents = $false
+$root.Controls.Add($storageRow,0,3)
+$storageLabel = New-Object Windows.Forms.Label
+$storageLabel.Text = 'Storage folder'
+$storageLabel.Width = 110
+$storageRow.Controls.Add($storageLabel)
+$storagePath = New-Object Windows.Forms.TextBox
+$storagePath.ReadOnly = $true
+$storagePath.Width = 440
+$storagePath.Text = $initialStorage
+$storagePath.AccessibleName = 'Selected storage root for backups and device enrolment'
+$storageRow.Controls.Add($storagePath)
+$chooseStorage = New-Action $storageRow 'Choose folder...' 140
 $devices = New-Object Windows.Forms.FlowLayoutPanel
 $devices.Dock = 'Fill'
 $devices.WrapContents = $false
 $devices.AutoScroll = $true
-$root.Controls.Add($devices,0,4)
+$root.Controls.Add($devices,0,5)
 $id = New-Object Windows.Forms.TextBox
 $id.Width = 285
 $id.MaxLength = 32
@@ -113,12 +139,12 @@ $output.WordWrap = $false
 $output.BackColor = [Drawing.Color]::FromArgb(26,28,31)
 $output.ForeColor = $form.ForeColor
 $output.Font = New-Object Drawing.Font('Consolas',10)
-$root.Controls.Add($output,0,5)
+$root.Controls.Add($output,0,6)
 $footer = New-Object Windows.Forms.Label
 $footer.Dock = 'Fill'
 $footer.Text = 'PRIVATE LOCAL CONSOLE - may contain credentials. Do not share screenshots. Synthetic data only.'
 $footer.TextAlign = 'MiddleLeft'
-$root.Controls.Add($footer,0,6)
+$root.Controls.Add($footer,0,7)
 function Clear-Pairing {
     if ($script:pairingImage) { $script:pairingImage.Dispose(); $script:pairingImage = $null }
     $script:pairingDevice = ''
@@ -185,6 +211,7 @@ function Refresh-Controls {
     $configPath.Enabled = $idle -and $httpsMode.Checked
     $browse.Enabled = $idle -and $httpsMode.Checked
     $pairEndpoint.Enabled = $idle
+    $chooseStorage.Enabled = $idle
     $showQr.Enabled = $null -ne $script:pairingImage
     $stop.Enabled = !$idle -and $script:operation -eq 'start' -and !$script:stopping -and $script:ready
     $dashboard.Enabled = !$idle -and $script:operation -eq 'start' -and $script:ready -and !$script:stopping
@@ -206,6 +233,7 @@ function Launch-Operation([string]$operation,[string]$deviceId = '') {
         $info.RedirectStandardOutput = $true
         $info.RedirectStandardError = $true
         $info.RedirectStandardInput = $true
+        $info.EnvironmentVariables['ZT_DATA_DIR'] = $storagePath.Text
         if ($httpsMode.Checked) {
             if (!(Test-Path -LiteralPath $configPath.Text -PathType Leaf)) { throw 'Select an existing HTTPS JSON configuration' }
             $info.EnvironmentVariables['ZT_HTTPS_CONFIG'] = [IO.Path]::GetFullPath($configPath.Text)
@@ -231,6 +259,30 @@ function Launch-Operation([string]$operation,[string]$deviceId = '') {
     Refresh-Controls
 }
 $start.Add_Click({ Launch-Operation 'start' })
+$chooseStorage.Add_Click({
+    if ($script:proc) { return }
+    $picker = New-Object Windows.Forms.FolderBrowserDialog
+    $picker.Description = 'Choose a private zerotrust storage root. Existing data is not moved.'
+    $picker.SelectedPath = $storagePath.Text
+    try {
+        if ($picker.ShowDialog($form) -ne 'OK') { return }
+        $chosen = [IO.Path]::GetFullPath($picker.SelectedPath)
+        if ($chosen -eq $storagePath.Text) { return }
+        $message = 'Use this storage root?' + [Environment]::NewLine + $chosen + [Environment]::NewLine + 'No files will be moved or deleted. Device enrolments and backups belong to each storage root. An empty root needs new enrolment. To move existing backups, stop all server instances and copy the COMPLETE old storage folder contents into the new root first.'
+        if ([Windows.Forms.MessageBox]::Show($message,'Change storage location','YesNo','Question') -ne 'Yes') { return }
+        $parent = [IO.Path]::GetDirectoryName($preferencesPath)
+        [void][IO.Directory]::CreateDirectory($parent)
+        [IO.File]::WriteAllText($preferencesPath,$chosen)
+        Clear-Pairing
+        $storagePath.Text = $chosen
+        $output.Clear()
+        $status.Text = 'OFFLINE | Storage location selected'
+        Write-OutputLine 'Storage selection saved. Existing backups were not moved. Enrolment, stats, revocation and server startup will use this root.'
+        Refresh-Controls
+    } catch {
+        [void][Windows.Forms.MessageBox]::Show('Unable to save storage selection. Previous storage location remains selected.','Storage selection failed')
+    } finally { $picker.Dispose() }
+})
 $showQr.Add_Click({ Show-Pairing })
 $browse.Add_Click({
     $picker = New-Object Windows.Forms.OpenFileDialog

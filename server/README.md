@@ -18,6 +18,12 @@ The default server listens only on loopback. An optional, explicitly configured 
 
 ## GUI HTTPS and QR pairing
 
+### Choose the storage location
+
+While stopped, use **Storage folder → Choose folder…**, select a private directory on the desired drive, and confirm. The GUI remembers the absolute path in `%LOCALAPPDATA%\zerotrust\storage-location.txt` (path only, no credentials). `ZT_DATA_DIR`, if explicitly inherited when opening the GUI, takes precedence over that preference. Otherwise the initial default remains `server\storage`. Every child operation uses the displayed root: server, enrolment, revocation and stats. The picker is disabled while any GUI command is running; stop other independently launched servers before changing roots too.
+
+This selects the entire data root: `devices.json`, `operator.lock` and `objects\`. It does not move, merge, delete or re-encrypt anything. An empty root has no enrolled devices; either enrol anew or, with all servers stopped, copy the COMPLETE previous storage folder contents into the destination before selecting it. Keep the original until restore verification succeeds. Selecting the original location again restores access to its unchanged enrolments/backups. HTTPS configuration/certificates stay in their existing locations. Protect the selected root with private NTFS permissions; don't select a broadly shared folder.
+
 Launch `zerotrust-gui.cmd` (no npm PowerShell launcher is involved). Select **HTTPS**, select your existing `https.local.json` using **Config...**, and check the public URL field. It is filled from the certificate identity/port, but can be deliberately edited for the client's final endpoint. This checkbox is explicit on each launch unless `ZT_HTTPS_CONFIG` was inherited; configuration files alone never enable public listening.
 
 Stop any server you started in a separate terminal first. While the GUI is stopped, choose **Enrol device**. This creates a fresh device namespace and an in-memory QR for its credentials. Then **Start server**, wait for **ONLINE**, and choose **Pairing QR**. On Android choose **Scan pairing QR code**, grant camera permission, scan, verify the displayed URL/device against Windows, and select **Verify and pair**. TLS/authentication and object-list validation must succeed before Keystore persistence. An existing pairing must be explicitly forgotten before scanning another.
