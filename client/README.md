@@ -1,5 +1,9 @@
 # Android development client
 
+## Large individual files
+
+Individual files now use 4 MiB encrypted chunks with read-back verification and a final encrypted file manifest. The old 8 MiB file cap no longer applies to this path; configured server quota and bounded chunk counts still apply. Upgrade Windows server first. Keep legacy backups and recovery keys: old objects still restore. New file IDs appear as `file:ID` in listings. Full-file restore authenticates all parts into private temporary disk storage before asking for the destination. It requires sufficient phone disk space. Folder ZIP backups still have their 8 MiB/100-entry limit. Phone-restart resume is not available. Failed uploads retain space until explicitly discarded; see [chunked-file format and limits](../docs/CHUNKED-FILES.md).
+
 ## Protected recovery copy, explorer and themes
 
 In Recovery, enter the existing content key (or generate for first backup), keep a separate private copy and acknowledge it, then choose **Save key securely on this device**. Android requires device authentication, encrypts under an authentication-required AES-256-GCM Keystore key, and saves ciphertext only in `noBackupFilesDir`. **Unlock saved recovery key** prompts again; **Lock recovery key now** clears the field. Leaving the app clears the UI key except while Android authentication is in progress; an already running job retains its temporary byte copy until completion. Android 11+ offers strong biometric/device credential; Android 8–10 uses the platform device-credential prompt. Keystore authorization lasts up to 30 seconds; this is not a per-use CryptoObject policy. No hardware-backed/StrongBox guarantee is claimed.

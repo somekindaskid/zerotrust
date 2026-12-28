@@ -13,13 +13,15 @@ class BackupTransport(private val endpoint: String, private val device: String, 
         require(ServerEndpoint.normalize(endpoint) == endpoint)
         require(device.matches(Regex("[a-f0-9]{32}")) && token.matches(Regex("[A-Za-z0-9_-]{43}")))
     }
-    fun request(method: String, id: String? = null, payload: ByteArray? = null): ByteArray {
+    fun request(method: String, id: String? = null, payload: ByteArray? = null, filePart:String?=null): ByteArray {
         require(method in setOf("GET", "PUT", "DELETE"))
         require(id == null || id.matches(Regex("[a-f0-9]{32}")))
+        require(filePart==null || (id!=null && (filePart=="manifest" || filePart=="delete" || filePart.matches(Regex("[a-f0-9]{32}")))))
         require((method == "PUT") == (payload != null))
         require(method == "GET" || id != null)
         require(payload == null || payload.size in 37..(Vault.MAX_FILE + 8192))
-        val conn = URL(endpoint + "/v1/devices/" + device + "/objects" + (id?.let { "/$it" } ?: "")).openConnection() as HttpURLConnection
+        val path=if(filePart==null) "/objects"+(id?.let { "/$it" } ?: "") else "/files/$id"+(if(filePart=="delete") "" else "/$filePart")
+        val conn = URL(endpoint + "/v1/devices/" + device + path).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
             conn.instanceFollowRedirects = false
@@ -55,6 +57,17 @@ class BackupTransport(private val endpoint: String, private val device: String, 
             if (conn.contentLengthLong >= 0 && conn.contentLengthLong != out.size().toLong()) throw IOException("Incomplete response")
             return out.toByteArray()
         } finally { conn.disconnect() }
+    }
+    fun putPart(file:String,part:String,payload:ByteArray) {
+        for(attempt in 0..2) {
+            try {
+                request("PUT",file,payload,part)
+                val readBack=request("GET",file,filePart=part)
+                try {if(!readBack.contentEquals(payload))throw InvalidResponse()}finally{readBack.fill(0)}
+                return
+            }
+            catch(e:IOException) {if(e is javax.net.ssl.SSLException || attempt==2)throw e;Thread.sleep(500L*(attempt+1))}
+        }
     }
     fun upload(id: String, payload: ByteArray) {
         for (attempt in 0..2) {

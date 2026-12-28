@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {createHash, timingSafeEqual} from 'node:crypto';
 import {readdir, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
+import {deviceBytes} from './chunks.ts';
 
 const idPattern = /^[a-f0-9]{32}$/;
 const sha = (value: string) => createHash('sha256').update(value).digest();
@@ -15,6 +16,9 @@ export async function storageStats(root: string, devices: Record<string,string>)
       const info = await lstat(join(dir,name)).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
       if(info?.isFile()) {bytes+=info.size;objects++;}
     }
+    const files=await readdir(join(dir,'files')).catch(e=>{if(e.code==='ENOENT')return [];throw e;});
+    objects+=files.filter(x=>idPattern.test(x)).length;
+    bytes=await deviceBytes(dir).catch(e=>{if(e.code==='ENOENT')return 0;throw e;});
     rows.push({device:id,objects,bytes});
   }
   return rows;

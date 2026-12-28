@@ -31,10 +31,39 @@ test('authenticated ciphertext storage, isolation, retry, delete', async () => {
     assert.equal((await fetch(url,{method:'PUT',headers,body:Buffer.concat([Buffer.from('ZT01'),randomBytes(64)])})).status,409);
     assert.deepEqual(await readFile(join(root,a,id)),data);
     assert.deepEqual(Buffer.from(await (await fetch(url,{headers})).arrayBuffer()),data);
-    assert.deepEqual(await (await fetch(base+a+'/objects',{headers})).json(),{objects:[id]});
+    assert.deepEqual(await (await fetch(base+a+'/objects',{headers})).json(),{objects:[id],files:[]});
     assert.equal((await fetch(url,{method:'DELETE',headers})).status,200);
     assert.equal((await fetch(url,{headers})).status,404);
   } finally {await new Promise<void>(resolve=>server.close(()=>resolve())); await rm(root,{recursive:true,force:true});}
+});
+
+test('chunk staging, idempotency, publication, restart, isolation and cleanup', async()=>{
+  const root=await mkdtemp(join(tmpdir(),'zt-chunks-'));
+  const device=randomBytes(16).toString('hex'),token=randomBytes(32).toString('base64url');
+  const devices={[device]:createHash('sha256').update(token).digest('hex')};
+  let server=await createBackupServer(root,devices);
+  async function listen(){await new Promise<void>(ok=>server.listen(0,'127.0.0.1',ok));const addr=server.address();assert.ok(addr&&typeof addr!=='string');return 'http://127.0.0.1:'+addr.port+'/v1/devices/'+device;}
+  async function close(){await new Promise<void>(ok=>server.close(()=>ok()));}
+  const headers={Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'};
+  const file=randomBytes(16).toString('hex'),part=randomBytes(16).toString('hex');
+  const blob=Buffer.concat([Buffer.from('ZT01'),randomBytes(4*1024*1024)]);
+  const manifest=Buffer.concat([Buffer.from('ZTF1'),randomBytes(64)]);
+  try {
+    let base=await listen();let path=base+'/files/'+file;
+    assert.equal((await fetch(path+'/'+part,{method:'PUT',body:blob,headers:{'Content-Type':'application/octet-stream'}})).status,401);
+    assert.equal((await fetch(path+'/'+part,{method:'PUT',body:blob,headers})).status,201);
+    assert.equal((await fetch(path+'/'+part,{method:'PUT',body:blob,headers})).status,200);
+    assert.equal((await fetch(path+'/'+part,{method:'PUT',body:Buffer.concat([Buffer.from('ZT01'),randomBytes(64)]),headers})).status,409);
+    assert.deepEqual(await(await fetch(base+'/objects',{headers})).json(),{objects:[],files:[]});
+    assert.deepEqual(Buffer.from(await(await fetch(path+'/'+part,{headers})).arrayBuffer()),blob);
+    await close();server=await createBackupServer(root,devices);base=await listen();path=base+'/files/'+file;
+    assert.equal((await fetch(path+'/manifest',{method:'PUT',body:manifest,headers})).status,201);
+    assert.deepEqual(await(await fetch(base+'/objects',{headers})).json(),{objects:[],files:[file]});
+    assert.equal((await fetch(path+'/manifest',{method:'PUT',body:manifest,headers})).status,200);
+    assert.equal((await fetch(path+'/'+randomBytes(16).toString('hex'),{method:'PUT',body:blob,headers})).status,409);
+    assert.equal((await fetch(path,{method:'DELETE',headers})).status,200);
+    assert.deepEqual(await(await fetch(base+'/objects',{headers})).json(),{objects:[],files:[]});
+  }finally{if(server.listening)await close();await rm(root,{recursive:true,force:true});}
 });
 
 test('quota, persistence, concurrent retries and two enrolled device isolation', async () => {

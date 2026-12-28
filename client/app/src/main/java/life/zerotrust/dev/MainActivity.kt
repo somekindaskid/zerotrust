@@ -82,11 +82,13 @@ class MainActivity : Activity() {
     private var selectedFolderId:String?=null
     private val pairing by lazy { PairingStore(this) }
     private var pending: Vault.Opened? = null
+    private var pendingFile:java.io.File?=null
     private var busy = false
     private data class Connection(val device: String, val token: String, val endpoint: String)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        cacheDir.listFiles()?.filter {it.name.startsWith("verified-restore-") && it.name.endsWith(".tmp") }?.forEach {it.delete()}
         lavender=ThemePalette.accents[ThemePalette.index(appearance.getInt("palette",0))]
         motionEnabled=appearance.getBoolean("motion",true)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -123,7 +125,7 @@ class MainActivity : Activity() {
             menu.add(0,3,2,"Restore").setIcon(R.drawable.ic_restore)
             menu.add(0,4,3,"Settings").setIcon(R.drawable.ic_settings)
             setOnItemSelectedListener { item ->
-                if(busy || authenticating || pending!=null) false else { showPage(listOf("home","backup","restore","settings")[item.itemId-1]); true }
+                if(busy || authenticating || pending!=null || pendingFile!=null) false else { showPage(listOf("home","backup","restore","settings")[item.itemId-1]); true }
             }
         }
         layout.addView(navigation)
@@ -191,7 +193,7 @@ class MainActivity : Activity() {
         buildingPage="backup"
         newSection("Backups", "Create a verified encrypted backup from files you select.")
         button("View encrypted objects / history") { showPage("history"); loadHistory() }
-        card("What to back up?","Files: up to 20 files, 8 MiB each. Folder: one ZIP, 100 entries and 8 MiB maximum.")
+        card("What to back up?","Files: streamed in encrypted 4 MiB chunks, subject to server quota. Folder archives retain the 100-entry / 8 MiB preview limit.")
         selection = label("No file selected")
         button("Choose files (up to 20)") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -215,6 +217,14 @@ class MainActivity : Activity() {
         objectId = field("Object ID to restore or delete")
         button("Restore selected object") { restore() }
         button("Delete selected object") { deleteObject() }
+        button("Discard incomplete large uploads") {
+            MaterialAlertDialogBuilder(this).setTitle("Discard this session's incomplete upload?")
+                .setMessage("Failed large uploads reserve server space. Enter its file ID below and confirm deletion. Do not delete an upload active on another client.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Discard") { _,_ ->
+                    val id=objectId.text.toString().removePrefix("file:").trim()
+                    if(id.matches(Regex("[a-f0-9]{32}"))) task({val c=connection();BackupTransport(c.endpoint,c.device,c.token).request("DELETE",id,filePart="delete")},{status.text="File/upload removed."})
+                }.show()
+        }
         buildAdditionalPages()
         try {
             pairing.load()?.let { saved ->
@@ -485,7 +495,7 @@ class MainActivity : Activity() {
             layoutParams=LinearLayout.LayoutParams(-1,dp(58)).apply { topMargin=dp(10) }
             controls.add(this)
             setOnClickListener {
-                if (busy || authenticating || pending != null) status.text = "Finish the current action first"
+                if (busy || authenticating || pending != null || pendingFile!=null) status.text = "Finish the current action first"
                 else try { action() } catch (e: Exception) { status.text = errorText(e) }
             }
         })
@@ -587,7 +597,7 @@ class MainActivity : Activity() {
             lastBackup="Folder archive verified · this session"
         })
     }
-    private fun selectedId(): String = objectId.text.toString().trim().also { require(it.matches(Regex("[a-f0-9]{32}"))) }
+    private fun selectedId(): String = objectId.text.toString().trim().also { require(it.removePrefix("file:").matches(Regex("[a-f0-9]{32}"))) }
     private fun readBounded(stream: InputStream, max: Int): ByteArray {
         val out = ByteArrayOutputStream(); val buf = ByteArray(8192)
         while(true) {
@@ -661,13 +671,26 @@ class MainActivity : Activity() {
                     runOnUiThread { if(!isDestroyed) status.text="Encrypting / uploading file $number of ${uris.size} · read-back verification required" }
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     try {
-                        val id = Vault.newId()
                         val name = displayName(uri)
-                        val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { readBounded(it,Vault.MAX_FILE) }
+                        val transport=BackupTransport(c.endpoint,c.device,c.token)
+                        var activeFile:String?=null
                         try {
-                            val payload = Vault.seal(k,id,name,bytes)
-                            try { upload(c,id,payload); ids.add(id) } finally { payload.fill(0) }
-                        } finally { bytes.fill(0) }
+                            val id=requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                                ChunkedFile.upload(k,name,input,{ path,blob ->
+                                    val file=path.substringBefore('/');activeFile=file
+                                    transport.putPart(file,path.substringAfter('/'),blob)
+                                },{ file,manifest ->
+                                    activeFile=file
+                                    transport.putPart(file,"manifest",manifest)
+                                    val saved=transport.request("GET",file,filePart="manifest")
+                                    try {require(saved.contentEquals(manifest))}finally{saved.fill(0)}
+                                },{ bytes -> runOnUiThread { if(!isDestroyed) status.text="File $number of ${uris.size} · ${bytes/1048576} MiB encrypted and sent" } })
+                            }
+                            ids.add("file:$id")
+                        }catch(e:Exception) {
+                            activeFile?.let { file -> runOnUiThread { if(!isDestroyed) objectId.setText("file:$file") } }
+                            throw e
+                        }
                     } catch (e: InterruptedException) {
                         Thread.currentThread().interrupt(); throw e
                     } catch (_: Exception) { failed++ }
@@ -689,14 +712,21 @@ class MainActivity : Activity() {
         })
     }
     private fun objectList(c: Connection): List<String> {
-        val arr = JSONObject(request(c,"GET").toString(Charsets.UTF_8)).getJSONArray("objects")
+        val response=JSONObject(request(c,"GET").toString(Charsets.UTF_8))
+        val arr = response.getJSONArray("objects")
         require(arr.length() <= 10000)
         val ids = (0 until arr.length()).map { arr.getString(it) }
         require(ids.all { it.matches(Regex("[a-f0-9]{32}")) } && ids.distinct().size == ids.size)
-        return ids
+        val files=response.optJSONArray("files")
+        val fileIds=if(files==null) emptyList() else (0 until files.length()).map {files.getString(it)}
+        require(fileIds.size<=10000 && fileIds.all{it.matches(Regex("[a-f0-9]{32}"))} && fileIds.distinct().size==fileIds.size)
+        return ids+fileIds.map{"file:$it"}
     }
     private fun restore() {
         val id = selectedId(); val c = connection(); val k = recoveryKey()
+        if(id.startsWith("file:")) {
+            restoreChunked(c,k,id.removePrefix("file:"));return
+        }
         task({
             try { Vault.open(k,id,request(c,"GET",id)) } finally { k.fill(0) }
         }, { opened ->
@@ -713,10 +743,37 @@ class MainActivity : Activity() {
         MaterialAlertDialogBuilder(this).setTitle("Permanently delete encrypted object?")
             .setMessage("This prototype has no trash or undo. A deleted object cannot be restored from this server.")
             .setNegativeButton("Cancel",null)
-            .setPositiveButton("Delete") { _,_ -> task({request(c,"DELETE",id); Unit},{status.text="Object deleted"}) }.show()
+            .setPositiveButton("Delete") { _,_ -> task({
+                if(id.startsWith("file:")) BackupTransport(c.endpoint,c.device,c.token).request("DELETE",id.removePrefix("file:"),filePart="delete") else request(c,"DELETE",id)
+                Unit
+            },{status.text="Object deleted"}) }.show()
+    }
+    private fun restoreChunked(c:Connection,k:ByteArray,id:String) {
+        task({
+            try {
+            val transport=BackupTransport(c.endpoint,c.device,c.token)
+            val manifest=ChunkedFile.manifest(k,id,transport.request("GET",id,filePart="manifest"))
+            val temp=java.io.File.createTempFile("verified-restore-",".tmp",cacheDir)
+            try {
+                temp.outputStream().use { output -> ChunkedFile.restore(k,manifest,{part->transport.request("GET",id,filePart=part)},output) }
+                manifest.name to temp
+            }catch(e:Exception){temp.delete();throw e}
+            }finally{k.fill(0)}
+        },{ (name,temp) ->
+            pendingFile=temp
+            try {startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {addCategory(Intent.CATEGORY_OPENABLE);type="application/octet-stream";putExtra(Intent.EXTRA_TITLE,name)},15)}
+            catch(e:Exception){temp.delete();pendingFile=null;status.text=errorText(e)}
+        },{it.second.delete()})
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==15) {
+            val temp=pendingFile ?: return;pendingFile=null
+            val uri=data?.data
+            if(resultCode!=RESULT_OK || uri==null) {temp.delete();status.text="Restore cancelled";return}
+            task({try {requireNotNull(contentResolver.openOutputStream(uri,"w")).use{out->temp.inputStream().use{it.copyTo(out)}}}finally{temp.delete()}},{status.text="Verified large file restored to selected destination"})
+            return
+        }
         if(requestCode==14) { finishKeyAuthentication(resultCode==RESULT_OK); return }
         if(requestCode==13 && resultCode==RESULT_OK) {
             explorerTree=data?.data
@@ -772,7 +829,7 @@ class MainActivity : Activity() {
     }
     @Deprecated("Legacy Activity navigation")
     override fun onBackPressed() {
-        if(busy || pending!=null) { status.text="Wait for the current operation or finish the save picker."; return }
+        if(busy || pending!=null || pendingFile!=null) { status.text="Wait for the current operation or finish the save picker."; return }
         when(currentPage) {
             "welcome","home" -> super.onBackPressed()
             "connect" -> showPage(if(pairing.exists()) "settings" else "welcome")
@@ -786,6 +843,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         authentication?.cancel(); pendingKeyAction=null; themeAnimation?.cancel()
         pending?.data?.fill(0); pending = null
+        pendingFile?.delete();pendingFile=null
         selected = emptyList(); selectedFolder = null
         worker.shutdownNow()
         super.onDestroy()

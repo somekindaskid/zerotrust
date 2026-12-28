@@ -4,6 +4,7 @@ import type { TlsOptions } from 'node:tls';
 import { createHash, timingSafeEqual, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile, rename, unlink, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import {chunkRequest,deviceBytes} from './chunks.ts';
 
 export const MAX_OBJECT = 8 * 1024 * 1024 + 8192;
 const ID = /^[a-f0-9]{32}$/;
@@ -38,13 +39,22 @@ export async function createBackupServer(root: string, devices: Devices, quota =
   }
   const handler = async (req: IncomingMessage, res: ServerResponse) => {
     try {
+      const fileMatch=req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/files\/([a-f0-9]{32})(?:\/(manifest|[a-f0-9]{32}))?$/);
+      if(fileMatch) {
+        const [,device,id,part]=fileMatch;
+        if(!authorized(req,devices,device)){reply(res,401,{error:'unauthorized'});return;}
+        const dir=join(root,device);await mkdir(dir,{recursive:true});
+        await chunkRequest(req,res,dir,id,part,quota,serialize);return;
+      }
       const match = req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/objects(?:\/([a-f0-9]{32}))?$/);
       if (!match) { reply(res, 404, {error:'not_found'}); return; }
       const [, device, id] = match;
       if (!authorized(req, devices, device)) { reply(res, 401, {error:'unauthorized'}); return; }
       const dir = join(root, device); await mkdir(dir, {recursive:true});
       if (req.method === 'GET' && !id) {
-        const ids = (await readdir(dir)).filter(x => ID.test(x)).sort(); reply(res, 200, {objects:ids}); return;
+        const ids = (await readdir(dir)).filter(x => ID.test(x)).sort();
+        const files=(await readdir(join(dir,'files')).catch(e=>{if(e.code==='ENOENT')return [];throw e;})).filter(x=>ID.test(x)).sort();
+        reply(res, 200, {objects:ids,files}); return;
       }
       if (!id) { reply(res, 405, {error:'method'}); return; }
       const path = join(dir, id);
@@ -62,7 +72,7 @@ export async function createBackupServer(root: string, devices: Devices, quota =
           try { const existing = await readFile(path); return existing.equals(data) ? 200 : 409; }
           catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
           const names = (await readdir(dir)).filter(x => ID.test(x));
-          let size = 0; for (const name of names) size += (await stat(join(dir,name))).size;
+          const size=await deviceBytes(dir);
           if (names.length >= 10000 || size + data.length > quota) return 507;
           const tmp = join(dir, '.tmp-' + randomUUID());
           try { await writeFile(tmp, data, {flag:'wx', mode:0o600, flush:true}); await rename(tmp,path); }

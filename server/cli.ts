@@ -64,10 +64,8 @@ async function main() {
         console.log(JSON.stringify({event:'devices',quota,devices:await storageStats(data,devices)}));return;
       }
       for (const id of Object.keys(devices)) {
-        const dir = join(data,id);
-        const names = (await readdir(dir).catch(e=>{if(e.code==='ENOENT')return [];throw e;})).filter(x=>idPattern.test(x));
-        let bytes = 0; for (const name of names) bytes += (await stat(join(dir,name))).size;
-        console.log(JSON.stringify({device:id,objects:names.length,bytes}));
+        const rows=await storageStats(data,{[id]:devices[id]});
+        console.log(JSON.stringify(rows[0]));
       }
     } else if (cmd === 'start') {
       if (!Object.keys(devices).length) throw new Error('Create a development device first');
