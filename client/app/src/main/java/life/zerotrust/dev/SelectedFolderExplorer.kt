@@ -7,6 +7,24 @@ import android.provider.DocumentsContract.Document
 
 /** Only immediate children of an explicitly granted SAF tree; never scans device storage. */
 object SelectedFolderExplorer {
+    class WriteFailure(val partialMayRemain:Boolean):java.io.IOException()
+    class ReadOnly:IllegalStateException()
+    class Duplicate:IllegalArgumentException()
+    fun createText(resolver:ContentResolver,tree:Uri,parent:String,name:String,bytes:ByteArray) {
+        LocalTextRules.filename(name);require(bytes.size<=65536)
+        val parentUri=DocumentsContract.buildDocumentUriUsingTree(tree,parent)
+        resolver.query(parentUri,arrayOf(Document.COLUMN_FLAGS),null,null,null)?.use{cursor->
+            if(!cursor.moveToFirst() || cursor.getInt(0) and Document.FLAG_DIR_SUPPORTS_CREATE==0)throw ReadOnly()
+        } ?: throw SecurityException("Folder access unavailable")
+        val children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent)
+        requireNotNull(resolver.query(children,arrayOf(Document.COLUMN_DISPLAY_NAME),null,null,null)).use{cursor->
+            var count=0
+            while(cursor.moveToNext()){require(++count<=500);if(cursor.getString(0).equals(name,ignoreCase=true))throw Duplicate()}
+        }
+        val created=requireNotNull(DocumentsContract.createDocument(resolver,parentUri,"text/plain",name)) {"Provider is read-only or access was revoked"}
+        try {requireNotNull(resolver.openOutputStream(created,"wt")).use{it.write(bytes)}}
+        catch(e:Exception){val removed=runCatching{DocumentsContract.deleteDocument(resolver,created)}.getOrDefault(false);throw WriteFailure(!removed)}
+    }
     data class Entry(val id:String,val name:String,val directory:Boolean,val size:Long?)
     fun list(resolver:ContentResolver,tree:Uri,parent:String):List<Entry> {
         require(DocumentsContract.isTreeUri(tree))

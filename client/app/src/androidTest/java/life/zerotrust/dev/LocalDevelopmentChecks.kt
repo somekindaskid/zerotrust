@@ -44,8 +44,8 @@ class LocalDevelopmentChecks : Instrumentation() {
     }
     private fun checkRecoveryPolicy() {
         val saved=RecoveryKeyStore(targetContext)
-        if(!saved.exists()) check(runCatching { saved.load("synthetic-binding") }.isFailure)
-        check(ThemePalette.index(-1)==0 && ThemePalette.index(999)==ThemePalette.accents.lastIndex)
+        if(!saved.exists()) check(runCatching { saved.prepareLoad() }.isFailure)
+        check(ThemePalette.index(-1)==0 && ThemePalette.index(999)==0)
         check(ThemePalette.names.size==ThemePalette.accents.size)
     }
     private fun checkGuidedScreens() {
@@ -62,13 +62,10 @@ class LocalDevelopmentChecks : Instrumentation() {
                     return null
                 }
                 val root=activity.window.decorView
+                val unlock=requireNotNull(find(root,"Unlock app"))
+                check(unlock is com.google.android.material.button.MaterialButton && unlock.isShown)
                 val start=requireNotNull(find(root,"Get started   →"))
-                check(start is com.google.android.material.button.MaterialButton)
-                start.performClick()
-                val next=requireNotNull(find(root,"Continue to recovery key   →"))
-                check(next.isShown)
-                next.performClick()
-                check(next.isShown) // No connection success: cannot skip to recovery.
+                check(!start.isShown) // Launch never exposes the main interface before app authentication.
             } catch(e:Throwable) { failure=e }
             finally { activity.finish() }
         }

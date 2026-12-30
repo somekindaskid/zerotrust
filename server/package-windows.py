@@ -5,7 +5,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 root = Path(__file__).resolve().parent
 files = [
     'package.json', 'package-lock.json', 'cli.ts', 'server.ts', 'admin.ts',
-    'pairing.ts', 'chunks.ts', 'https-config.ts', 'https.example.json', 'HTTPS.md',
+    'pairing.ts', 'chunks.ts', 'operator-lock.ts', 'device-settings.ts', 'live-control.ts', 'quota.ts', 'https-config.ts', 'https.example.json', 'HTTPS.md',
     'zerotrust-gui.ps1', 'zerotrust-gui.cmd', 'README.md',
 ]
 if not (root / 'node_modules/qrcode/package.json').is_file():

@@ -7,9 +7,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes, createHash} from 'node:crypto';
 import {createBackupServer} from './server.ts';
-import {createAdminServer} from './admin.ts';
+import {storageStats} from './admin.ts';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {pairingPayload,pairingMatrix,normalizePairingEndpoint} from './pairing.ts';
+import {acquireOperatorLock,inspectOperatorLock,recoverOperatorLock} from './operator-lock.ts';
 test('authenticated ciphertext storage, isolation, retry, delete', async () => {
   const root = await mkdtemp(join(tmpdir(),'zt-'));
   const a = randomBytes(16).toString('hex'), b = randomBytes(16).toString('hex');
@@ -109,30 +110,17 @@ test('quota, persistence, concurrent retries and two enrolled device isolation',
   }
 });
 
-test('local dashboard requires separate authentication and reveals metadata only', async () => {
+test('native storage metadata counts ciphertext without reading content or token hashes', async () => {
   const root=await mkdtemp(join(tmpdir(),'zt-admin-'));
   const id=randomBytes(16).toString('hex'), object=randomBytes(16).toString('hex');
   const password=randomBytes(32).toString('base64url'), hash=randomBytes(32).toString('hex');
   const synthetic=Buffer.from('ZT01-private-test-fixture');
   await mkdir(join(root,id));await writeFile(join(root,id,object),synthetic);
-  const admin=createAdminServer(root,{[id]:hash},password,()=>true);
   try {
-    await new Promise<void>(ok=>admin.listen(0,'127.0.0.1',ok));
-    const addr=admin.address();assert.ok(addr && typeof addr!=='string');
-    const url='http://127.0.0.1:'+addr.port+'/';
-    const auth='Basic '+Buffer.from('operator:'+password).toString('base64');
-    assert.equal((await fetch(url)).status,401);
-    assert.equal((await fetch(url,{headers:{Authorization:'Bearer '+password}})).status,401);
-    assert.equal((await fetch(url,{headers:{Authorization:auth,Origin:'https://example.invalid'}})).status,403);
-    assert.equal((await fetch(url,{headers:{Authorization:auth,'Sec-Fetch-Site':'cross-site'}})).status,403);
-    assert.equal((await fetch(url,{method:'POST',headers:{Authorization:auth}})).status,404);
-    const response=await fetch(url,{headers:{Authorization:auth}});
-    assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
-    const html=await response.text();
-    assert.ok(html.includes(id)&&html.includes('Online'));
-    for(const secret of [password,hash,object,synthetic.toString()]) assert.ok(!html.includes(secret));
+    const rows=await storageStats(root,{[id]:hash});
+    assert.deepEqual(rows,[{device:id,objects:1,bytes:synthetic.length}]);
+    for(const secret of [password,hash,object,synthetic.toString()])assert.ok(!JSON.stringify(rows).includes(secret));
   } finally {
-    if(admin.listening) await new Promise<void>(ok=>admin.close(()=>ok()));
     await rm(root,{recursive:true,force:true});
   }
 });
@@ -179,9 +167,9 @@ test('pairing transfer is bounded, endpoint-validated and QR-encoded locally', a
 
 test('GUI enrolment returns QR only over private process output, persists hash and revokes', {timeout:30000}, async () => {
   const root=await mkdtemp(join(tmpdir(),'zt-qr-'));
-  async function command(args:string[],endpoint='https://backup.example.com') {
+  async function command(args:string[],endpoint='https://backup.example.com',extra:Record<string,string>={}) {
     const child=spawn(process.execPath,['--experimental-strip-types',fileURLToPath(new URL('./cli.ts',import.meta.url)),...args],{
-      env:{...process.env,ZT_DATA_DIR:root,ZT_PAIR_ENDPOINT:endpoint},stdio:['ignore','pipe','pipe']
+      env:{...process.env,ZT_DATA_DIR:root,ZT_PAIR_ENDPOINT:endpoint,...extra},stdio:['ignore','pipe','pipe']
     });
     let output=''; child.stdout.setEncoding('utf8');child.stdout.on('data',x=>output+=x);child.stderr.resume();
     const code=await new Promise<number|null>((ok,fail)=>{child.once('close',ok);child.once('error',fail);});
@@ -196,13 +184,46 @@ test('GUI enrolment returns QR only over private process output, persists hash a
     assert.ok(!('token' in event));assert.ok(event.qr.data.length===event.qr.size**2);
     const devices=JSON.parse(await readFile(join(root,'devices.json'),'utf8'));
     assert.match(devices[event.device],/^[a-f0-9]{64}$/);
+    assert.equal((await command(['device-settings',event.device,'1024'],'https://backup.example.com',{ZT_DEVICE_LABEL:'Synthetic phone'})).code,0);
+    const listed=JSON.parse((await command(['stats','--gui'])).output);
+    assert.equal(listed.devices[0].label,'Synthetic phone');assert.equal(listed.devices[0].quota,1073741824);
+    assert.equal((await command(['delete-device',event.device])).code,1);
     assert.equal((await command(['revoke',event.device])).code,0);
     assert.deepEqual(JSON.parse(await readFile(join(root,'devices.json'),'utf8')),{});
     assert.equal((await command(['quota','0'])).code,1);
     assert.equal((await command(['quota','64'])).code,0);
     const stats=await command(['stats','--gui']);
     assert.equal(stats.code,0);
-    assert.deepEqual(JSON.parse(stats.output),{event:'devices',quota:64*1048576,devices:[]});
+    assert.equal(JSON.parse(stats.output).devices[0].enrolled,false);
+    assert.equal(JSON.parse(stats.output).quota,64*1048576);
     assert.deepEqual(JSON.parse(await readFile(join(root,'quota.json'),'utf8')),{bytes:64*1048576});
+    assert.equal((await command(['delete-device',event.device],'https://backup.example.com',{ZT_DELETE_CONFIRM:event.device})).code,0);
+    assert.deepEqual(JSON.parse((await command(['stats','--gui'])).output).devices,[]);
+    assert.deepEqual(JSON.parse(await readFile(join(root,'device-settings.json'),'utf8')),{});
   } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('operator lock: active and malformed owners refused, absent owner inspectable',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'zt-lock-'));const path=join(root,'operator.lock');
+ try{
+  assert.equal((await inspectOperatorLock(path)).state,'absent');
+  await acquireOperatorLock(path);assert.equal((await inspectOperatorLock(path)).state,'active');
+  await assert.rejects(recoverOperatorLock(path));
+  await writeFile(path,'not-a-process');assert.equal((await inspectOperatorLock(path)).state,'unknown');await assert.rejects(recoverOperatorLock(path));
+  const child=spawn(process.execPath,['-e','process.exit(0)'],{stdio:'ignore'});
+  const deadPid=child.pid!;await new Promise<void>(ok=>child.once('close',()=>ok()));
+  await writeFile(path,String(deadPid));assert.equal((await inspectOperatorLock(path)).state,'stale');await recoverOperatorLock(path);assert.equal((await inspectOperatorLock(path)).state,'absent');
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('per-device quota overrides isolate limits without changing default namespace quota',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'zt-per-device-'));
+ const a=randomBytes(16).toString('hex'),b=randomBytes(16).toString('hex'),token=randomBytes(32).toString('base64url');
+ const hash=createHash('sha256').update(token).digest('hex');
+ const server=await createBackupServer(root,{[a]:hash,[b]:hash},128*1048576,undefined,{[a]:40});
+ await new Promise<void>(ok=>server.listen(0,'127.0.0.1',ok));
+ try{const address=server.address();assert.ok(address&&typeof address!=='string');const headers={Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'};const blob=Buffer.concat([Buffer.from('ZT01'),randomBytes(64)]);
+  const upload=(id:string)=>fetch('http://127.0.0.1:'+address.port+'/v1/devices/'+id+'/objects/'+randomBytes(16).toString('hex'),{method:'PUT',headers,body:blob});
+  assert.equal((await upload(a)).status,507);assert.equal((await upload(b)).status,201);
+ }finally{await new Promise<void>(ok=>server.close(()=>ok()));await rm(root,{recursive:true,force:true});}
 });

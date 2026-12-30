@@ -48,6 +48,8 @@ fun main(args: Array<String>) {
             when (mode) {
                 "redirect" -> { code = 302; exchange.responseHeaders.set("Location","http://127.0.0.1:8787/leaked") }
                 "unauthorized" -> code = 401
+                "revoked" -> {code=401;type="application/json";body="{\"error\":\"unauthorized\"}".toByteArray()}
+                "proxy" -> {code=403;type="text/html";body="Blocked".toByteArray()}
                 "html" -> type = "text/html"
                 "empty" -> code = 204
                 "corrupt" -> if (!put) body = payload.copyOf().apply { this[lastIndex] = (this[lastIndex].toInt() xor 1).toByte() }
@@ -73,6 +75,12 @@ fun main(args: Array<String>) {
         transport.upload(id,payload)
         check(puts.get() == 2 && gets.get() == 1)
         check(runCatching { transport.request("GET","../escape") }.isFailure)
+        mode="revoked"
+        val rejected=runCatching{transport.request("GET")}.exceptionOrNull()
+        check(rejected is BackupTransport.HttpFailure && rejected.rejectedPairing)
+        mode="proxy"
+        val proxy=runCatching{transport.request("GET")}.exceptionOrNull()
+        check(proxy is BackupTransport.HttpFailure && !proxy.rejectedPairing)
         println("PASS: verified upload, bounded responses, redirect refusal, authentication failure, corruption and identical retry")
     } finally { server.stop(0); key.fill(0) }
 }

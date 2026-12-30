@@ -7,7 +7,7 @@ import java.net.URL
 
 /** Existing development object API. No redirects or content keys. */
 class BackupTransport(private val endpoint: String, private val device: String, private val token: String) {
-    class HttpFailure(val code: Int): IllegalStateException()
+    class HttpFailure(val code: Int,val rejectedPairing:Boolean=false): IllegalStateException()
     class InvalidResponse: IllegalStateException()
     init {
         require(ServerEndpoint.normalize(endpoint) == endpoint)
@@ -36,7 +36,16 @@ class BackupTransport(private val endpoint: String, private val device: String, 
                 conn.outputStream.use { it.write(payload) }
             }
             val code = conn.responseCode
-            if (code !in 200..299) throw HttpFailure(code)
+            if (code !in 200..299) {
+                val denied=if(code==401 && conn.contentType?.substringBefore(';')?.trim()=="application/json") {
+                    conn.errorStream?.use { input ->
+                        val out=ByteArrayOutputStream();val b=ByteArray(128)
+                        while(out.size()<=512){val n=input.read(b);if(n<0)break;out.write(b,0,n)}
+                        out.size()<=512 && out.toString("UTF-8").trim()=="{\"error\":\"unauthorized\"}"
+                    } ?: false
+                }else false
+                throw HttpFailure(code,denied)
+            }
             if (code != 200 && !(method == "PUT" && code == 201)) throw InvalidResponse()
             val binary = method == "GET" && id != null
             val expected = if (binary) "application/octet-stream" else "application/json"

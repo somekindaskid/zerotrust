@@ -30,26 +30,42 @@ async function body(req: IncomingMessage): Promise<Buffer> {
   if (total !== len) throw new Error('size');
   return Buffer.concat(pieces, total);
 }
-export async function createBackupServer(root: string, devices: Devices, quota = 128 * 1024 * 1024, tls?: TlsOptions) {
+export async function createBackupServer(root: string, devices: Devices, quota = 128 * 1024 * 1024, tls?: TlsOptions, deviceQuotas:Record<string,number>={}) {
   if (!Number.isSafeInteger(quota) || quota < MAX_OBJECT) throw new Error('invalid quota');
   await mkdir(root, {recursive: true});
   let queue: Promise<unknown> = Promise.resolve();
+  const blocked=new Set<string>();
+  const active=new Map<string,number>();
+  const waiting=new Map<string,(()=>void)[]>();
+  const lastSeen=new Map<string,string>();
+  let handlerQueue:Promise<unknown>=Promise.resolve();
+  function admitted(device:string,res:ServerResponse) {
+    if(blocked.has(device)){reply(res,423,{error:'device_paused_for_administration'});return false;}
+    active.set(device,(active.get(device)||0)+1);lastSeen.set(device,new Date().toISOString());return true;
+  }
+  function finished(device:string){
+    const count=(active.get(device)||1)-1;
+    if(count)active.set(device,count);else{active.delete(device);waiting.get(device)?.forEach(done=>done());waiting.delete(device);}
+  }
   function serialize<T>(fn: () => Promise<T>): Promise<T> {
     const result = queue.then(fn); queue = result.catch(() => {}); return result;
   }
   const handler = async (req: IncomingMessage, res: ServerResponse) => {
+    let admittedDevice:string|undefined;
     try {
       const fileMatch=req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/files\/([a-f0-9]{32})(?:\/(manifest|[a-f0-9]{32}))?$/);
       if(fileMatch) {
         const [,device,id,part]=fileMatch;
         if(!authorized(req,devices,device)){reply(res,401,{error:'unauthorized'});return;}
+        if(!admitted(device,res))return;admittedDevice=device;
         const dir=join(root,device);await mkdir(dir,{recursive:true});
-        await chunkRequest(req,res,dir,id,part,quota,serialize);return;
+        await chunkRequest(req,res,dir,id,part,deviceQuotas[device]??quota,serialize);return;
       }
       const match = req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/objects(?:\/([a-f0-9]{32}))?$/);
       if (!match) { reply(res, 404, {error:'not_found'}); return; }
       const [, device, id] = match;
       if (!authorized(req, devices, device)) { reply(res, 401, {error:'unauthorized'}); return; }
+      if(!admitted(device,res))return;admittedDevice=device;
       const dir = join(root, device); await mkdir(dir, {recursive:true});
       if (req.method === 'GET' && !id) {
         const ids = (await readdir(dir)).filter(x => ID.test(x)).sort();
@@ -73,7 +89,7 @@ export async function createBackupServer(root: string, devices: Devices, quota =
           catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
           const names = (await readdir(dir)).filter(x => ID.test(x));
           const size=await deviceBytes(dir);
-          if (names.length >= 10000 || size + data.length > quota) return 507;
+          if (names.length >= 10000 || size + data.length > (deviceQuotas[device]??quota)) return 507;
           const tmp = join(dir, '.tmp-' + randomUUID());
           try { await writeFile(tmp, data, {flag:'wx', mode:0o600, flush:true}); await rename(tmp,path); }
           finally { await unlink(tmp).catch(() => {}); }
@@ -86,10 +102,21 @@ export async function createBackupServer(root: string, devices: Devices, quota =
     } catch (err) {
       if (!res.headersSent) reply(res, (err as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 500, {error:'request_failed'});
       else res.destroy();
-    }
+    } finally {if(admittedDevice)finished(admittedDevice);}
   };
   const limits = {requestTimeout:30000,headersTimeout:10000,maxHeaderSize:8192};
   const server = tls ? createHttpsServer({...tls,...limits,handshakeTimeout:10000},handler) : createServer(limits,handler);
   server.maxConnections = 16;
-  return server;
+  return Object.assign(server,{
+    deviceActivity:()=>Object.fromEntries([...lastSeen].map(([id,time])=>[id,{lastSeen:time,activeRequests:active.get(id)||0}])),
+    forgetDeviceActivity:(device:string)=>{if(active.has(device))throw new Error('Device requests still active');lastSeen.delete(device);},
+    withDevicePaused:<T>(device:string,job:()=>Promise<T>):Promise<T>=>{
+      // Private process control only. Reject new requests and finish already admitted handlers first.
+      const task=handlerQueue.then(async()=>{
+        blocked.add(device);
+        try{if(active.has(device))await new Promise<void>(ok=>{waiting.set(device,[...(waiting.get(device)||[]),ok]);});return await job();}
+        finally{blocked.delete(device);}
+      });handlerQueue=task.catch(()=>{});return task;
+    }
+  });
 }

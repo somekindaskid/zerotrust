@@ -17,12 +17,7 @@ object FolderBackup {
     private val columns = arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_FLAGS)
     data class Item(val uri: Uri, val path: String, val directory: Boolean)
     fun safeName(name: String): String {
-        require(name.isNotBlank() && name != "." && name != ".." && name.length <= 160)
-        require(name.none { it == '/' || it == '\\' || it in ":*?\"<>|" || it.code < 32 || it.code == 127 })
-        require(!name.endsWith('.') && !name.endsWith(' '))
-        val base = name.substringBefore('.').uppercase(java.util.Locale.ROOT)
-        require(base !in setOf("CON","PRN","AUX","NUL") && !base.matches(Regex("(COM|LPT)[1-9]")))
-        return name
+        return LocalTextRules.filename(name)
     }
     fun inventory(resolver: ContentResolver, tree: Uri, parentId:String = DocumentsContract.getTreeDocumentId(tree)): List<Item> {
         require(DocumentsContract.isTreeUri(tree))

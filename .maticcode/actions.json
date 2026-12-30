@@ -3,5 +3,10 @@
     "name": "Server tests",
     "type": "command",
     "value": "npm --prefix server test"
+  },
+  {
+    "name": "Preview landing",
+    "type": "command",
+    "value": "python3 -m http.server 4173 --bind 127.0.0.1 --directory landing"
   }
 ]
