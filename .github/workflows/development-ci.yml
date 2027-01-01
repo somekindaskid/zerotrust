@@ -144,6 +144,57 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  prerelease:
+    name: Publish development pre-release
+    needs: [server, android, transport]
+    if: github.ref == 'refs/heads/development-reliability-2026-12-14' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zerotrust-development-apk
+          path: release/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: zerotrust-development-windows
+          path: release/windows
+      - name: Verify build assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release/android && sha256sum --check app-debug.apk.sha256)
+          (cd release/windows && sha256sum --check zerotrust-windows.zip.sha256)
+      - name: Create immutable development pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ github.sha }}
+          BUILD_RUN: ${{ github.run_id }}
+          BUILD_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          tag="dev-${BUILD_RUN}-${BUILD_ATTEMPT}"
+          notes="Development build from commit ${BUILD_SHA}.
+
+          Experimental pre-release for synthetic test data only. Not a production release or independently audited backup system.
+
+          Android: app-debug.apk is development-signed. Its signing key may differ from existing installations; protect recovery material and do not clear user data to bypass a signature mismatch.
+
+          Windows: zerotrust-windows.zip contains the native GUI scripts and server dependencies, not an EXE. Install Node.js 22.16+ and launch server/zerotrust-gui.cmd. Preserve your storage, secrets and local configuration when upgrading.
+
+          SHA-256 files are included. Automated build/tests passed before publication; physical Android and Windows GUI end-to-end testing is not implied.
+
+          Build: https://github.com/${GH_REPO}/actions/runs/${BUILD_RUN}"
+          gh release create "$tag" --repo "$GH_REPO" --target "$BUILD_SHA" \
+            --title "zerotrust development ${BUILD_SHA:0:7}" --prerelease --latest=false \
+            --notes "$notes" \
+            release/android/app-debug.apk release/android/app-debug.apk.sha256 \
+            release/windows/zerotrust-windows.zip release/windows/zerotrust-windows.zip.sha256
+
   loof:
     name: Upload development builds to Loof
     environment: LOOF_ANDROID_UPLOAD_KEY

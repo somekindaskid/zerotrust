@@ -1,5 +1,9 @@
 # Project status — 2026-11-25
 
+## GitHub development pre-release assets — 2026-12-30
+
+- Added development-branch push/manual-only pre-release job, gated on Windows/Android/transport success. Downloads allowlisted build artifacts, verifies SHA256, publishes APK/ZIP/checksums under unique run+attempt tag targeting exact commit. Explicit experimental pre-release, never Latest/production, no PR publishing. Job-scoped contents write only. Notes distinguish Node-dependent Windows ZIP vs EXE and ephemeral Android debug signing. Remote result pending execution; no successful publication claimed from workflow editing.
+
 ## Development branch build automation — 2026-12-30
 
 - Development CI now triggers on development-reliability-2026-12-14 pushes as well as main/PR/manual dispatch. Windows runner tests backend/live controls, parses native GUI script and packages the explicit Python source/dependency allowlist. Android runner builds debug APK, lint and instrumentation APK. Standalone checks add category/folder encryption, motion and shutter positioning regressions. APK/WindowsZIP artifacts include SHA256 checksums and retain30days. Run concurrency cancels superseded branch runs.
