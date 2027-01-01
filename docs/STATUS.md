@@ -1,5 +1,51 @@
 # Project status — 2026-11-25
 
+## Development branch build automation — 2026-12-30
+
+- Development CI now triggers on development-reliability-2026-12-14 pushes as well as main/PR/manual dispatch. Windows runner tests backend/live controls, parses native GUI script and packages the explicit Python source/dependency allowlist. Android runner builds debug APK, lint and instrumentation APK. Standalone checks add category/folder encryption, motion and shutter positioning regressions. APK/WindowsZIP artifacts include SHA256 checksums and retain30days. Run concurrency cancels superseded branch runs.
+- Development artifacts only: Windows package is Node/PowerShell GUI distribution requiring Node22.16+, not a compiled native exe; Android uses runner debug signing, not stable production identity. No credentials/secrets required for these build jobs, no binaries committed to source, no new release/deployment workflow. Existing protected main-only Loof job remains unchanged. Remote workflow result pending push; never claim Actions success from local checks.
+
+## Interactive shutter size and placement — 2026-12-30
+
+- Added Settings live preview with Material size48–96dp and normalized horizontal/vertical sliders, persisted preferences and reset. Accessibility overlay updates immediately for preference changes/orientation; icon drag clamps to display bounds and persists, suppressing click/longpress after movement. Ordinary tap capture and stationary longpress-off preserved. No new permission/dependency.
+- Android debug/lint/instrumentation compile PASS via /tmp build. Standalone position-bound test run separately. Physical drag/capture exclusion, display insets/rotation/accessibility slider runtime remain untested. No commit/push/install.
+
+## Shutter overlay mirroring correction — 2026-12-30
+
+- Removed FLAG_SECURE from zerotrust's floating Accessibility shutter window to avoid a protected overlay black region in scrcpy. Shutter still removed before capture. Main/QR privacy remains user-controlled default-on; no third-party window protection bypass. Build checks run with replacement APK; actual scrcpy behavior requires device confirmation.
+
+## Opt-in Accessibility screenshot shutter — 2026-12-30
+
+- Android30+ owner-enabled AccessibilityService with canTakeScreenshot only; no retrieve-window-content/event monitoring. Branded bottom-right TYPE_ACCESSIBILITY_OVERLAY, tap-only screenshot, long-press/in-app toggle off, no separate overlay permission/bypass. Shutter removed before capture, protected-window failures reported. One private pending PNG noBackupFilesDir,24millionpixel bound, ten-minute stale cleanup on next access, no gallery export. Authenticated app review/discard/save, existing recovery encryption+chunk verification+Screenshots remote catalogue; no silent upload. Verified upload removes temp even if category save conflicts, reporting unfiled; failed upload pending for retry. App background cancels preview, Settings resumes pending after unlock. No new dependency/server change.
+- First debug/lint/instrumentation compile PASS; added compiled pending-expiry policy checks and defensive review handler cleanup; final build repeated below. No actual Accessibility enablement/capture/protected-window/overlay/Android background-launch or cloud screenshot roundtrip tested. Android settings must be enabled manually, never by ADB permission bypass. No install/commit/push performed.
+
+## Transient top status banners — 2026-12-30
+
+- Replaced permanent top status text with rounded in-app overlay banner over the top content region. Latest message replaces previous, hides after3000ms, no queue, no layout reflow. Clear immediately on app lock/revocation/destroy/detach; do not reveal messages written while locked/backgrounded. Existing operation progress indicator remains independent. Accessibility live-region announcements retained and entrance motion respects reduced-motion preference.
+- Initial build found View.foreground name ambiguity (qualified Activity property), lint required AppCompatTextView (fixed rather than suppressed). Final debug build/lint/instrumentation compile PASS via /tmp build workaround. Device timing/render/lifecycle behavior unrun. No commit/push/install performed.
+
+## Directional tabs and swipe motion — 2026-12-30
+
+- Horizontal direction-aware outgoing/incoming page transition replaces vertical-only motion:220/260ms Material-style easing, later tabs from right/earlier from left, setup depth forward/back. SwipePageHost intercepts only clear64dp horizontal single-pointer navigation, rejects diagonal/short/vertical, excludes editors/horizontal controls and main-tab-only gates. Locked/revoked/busy/auth/picker/dialog state disables swipes. No wraparound or claim of interactive drag-following paging. Card press/release scale98% plus native ripple; app/system reduced-motion respected. No dependency/server changes.
+- Android debug build/lint/instrumentation compile PASS via /tmp build workaround. PageMotion standalone compile/run PASS directional navigation, bounds, subpage/diagonal/short rejection. APK copied to standard debug output. Physical gesture/rapid-switch/IME/accessibility checks remain unrun. No commit/push/install performed.
+
+## Online explorer delete / list-grid; remove local browser — 2026-12-30
+
+- Added Delete permanently to shared online file action sheet with filename/irreversible warning; legacy/chunk routes selected by object kind, row removed only after authenticated DELETE success. Folder membership cleanup is a separate conditional encrypted catalogue save; no claim it can roll back a completed file deletion. Added saved list/grid mode with accessible clickable Material tiles, shared per-file recovery/open guards. Removed local explorer navigation, page, handlers and text creation from MainActivity; backup SAF pickers retained. No server/API changes in this revision.
+- Gradle debug build/lint/instrumentation compile PASS via fresh /tmp build/project cache. Existing authenticated DELETE server tests cover backend routes from prior revision; no new backend modification. Device UI/delete/cancel/grid/large-font lifecycle behavior remains unrun. No commit/push/install performed.
+
+## Recovery-encrypted server folder catalogue — 2026-12-30
+
+- Replaced local-only category writes with authenticated opaque per-device catalogue GET/PUT, quota accounted,1MiB bound, atomic replacement and conditional ciphertext ETag conflict checks. Android wraps serialized logical folder names/membership using existing Vault authenticated encryption and original recovery key; no plaintext names/keys on host. Fresh random ID/nonce every revision. Read-back verifies exact saved ciphertext. Existing local index migrates only if remote absent, retained if upload fails. Logical flat folders, not nested physical filesystem; same namespace credentials required for another install. Existing recovery/nonce lifetime/rollback review limitations unchanged.
+- UI says Folder/Create/Move to folder and server-persisted encryption; no automatic deletion of file objects when removing folders. Conflict leaves local UI unchanged; refresh before retry. Requires server update first; no server plaintext folder paths. No new dependency.
+- `npm test` PASS10 including catalogue auth/conditional initial creation/stale conflict/read-back/persisted bytes; RemoteFolders standalone compile/run PASS encrypted roundtrip/name concealment/randomized ciphertext/wrong-key/tamper rejection. Android debug build/lint/instrumentation compile PASS via /tmp build workaround. Device/server Windows cloud roundtrip remains unrun. No commit/push/install performed.
+
+## Category library and explicit text creation — 2026-12-30
+
+- Your files online explorer adds compact Create popup (Category/Text file), category chips/All files/Uncategorized, readable size/category file rows and Move to category. Category removal clears assignments only, not server objects. Bounded30 category names,10000 assignments. Separate platform AES-GCM Keystore local index, AtomicFile/noBackupFilesDir with endpoint/device context; local-only not synchronized remote directory tree. Metadata cleared from UI/session on exit/lock/revocation, local index removed on pairing forget. Atomic index updates use candidate state before replacing in-memory state.
+- New .txt/.md file dialog explicitly confirms encrypted upload through existing chunk/read-back path; bounded64KiB UTF-8, no overwrite, duplicate check limited to displayed100. Category-save failure distinguished from uploaded-success, plaintext byte buffers cleared after upload. Existing per-file fresh recovery authentication preserved. No new dependencies or server content changes in this revision; pre-existing server executable-bit edits left alone.
+- Interrupted Gradle hit ENOSPC and invalid generated lint model. Rebuilt fresh with Gradle init-script buildDirectory and project cache under /tmp/maticcode; debug APK/lint/instrumentation compile PASS. CategoryIndex standalone compile/run PASS (serialization, duplicate/invalid/bounded names, assignment validation, removal without file deletion, malformed records). Final checks rerun after metadata/failed-save cleanup. Physical UI/Keystore/category/upload behavior NOT verified, instrumentation compiled not executed. No commit/push/install performed.
+
 ## Online backup names and per-file preview — 2026-12-29
 
 - Online explorer first100 names/sizes decrypted client-side using manifests, or whole bounded legacy object with immediate content discard. Names only in memory and cleared leaving explorer/lock/revocation. Fresh biometric Cipher recovery operation for every file Open, independent of prior name/session unlock; absent stored copy requires separate manual original-key entry. No remote directory/schema or server change.

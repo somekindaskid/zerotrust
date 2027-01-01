@@ -50,9 +50,17 @@ class MainActivity : Activity() {
     private var recoveryAcknowledged = false
     private var recoveryResume:(()->Unit)?=null
     private var recoveryPrompt:android.app.Dialog?=null
+    private var screenshotReview:android.app.Dialog?=null
     private var onlineGeneration=0L
     private var previewFile:java.io.File?=null
     private var previewAuthentication:( (ByteArray)->Unit )?=null
+    private val categoryStore by lazy{CategoryStore(this)}
+    private var categories=CategoryIndex()
+    private var catalogueVersion:String?=null
+    private var selectedCategory:String?=null
+    private var onlineEntries:List<OnlineEntry> = emptyList()
+    private lateinit var categoryChips:com.google.android.material.chip.ChipGroup
+    private lateinit var onlineSummary:TextView
     private var buildingPage = "connect"
     private val recoveryStore by lazy { RecoveryKeyStore(this) }
     private var authentication:android.os.CancellationSignal?=null
@@ -73,10 +81,6 @@ class MainActivity : Activity() {
     private val appearance by lazy { getSharedPreferences("appearance",MODE_PRIVATE) }
     private var motionEnabled=true
     private var themeAnimation:ValueAnimator?=null
-    private var explorerTree:Uri?=null
-    private val explorerTrail=mutableListOf<Pair<String,String>>()
-    private lateinit var explorerRows:LinearLayout
-    private lateinit var explorerPath:TextView
     private val controls = mutableListOf<View>()
     private val ink = Color.rgb(240,237,244)
     private val muted = Color.rgb(196,190,204)
@@ -92,7 +96,7 @@ class MainActivity : Activity() {
     private lateinit var token: EditText
     private lateinit var key: EditText
     private lateinit var objectId: EditText
-    private lateinit var status: TextView
+    private lateinit var status: TransientStatusView
     private lateinit var selection: TextView
     private var selected: List<Uri> = emptyList()
     private var selectedFolder: Uri? = null
@@ -146,14 +150,22 @@ class MainActivity : Activity() {
             layout.requestApplyInsets()
         }
         section = layout
-        status = label("Private backups · Development preview").apply {
-            textSize=12f; setPadding(dp(24),dp(10),dp(24),dp(8))
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        status = TransientStatusView(this).apply {
+            textSize=13f;setTextColor(ink);setPadding(dp(18),dp(14),dp(18),dp(14))
+            background=rounded(panel,18);elevation=dp(8).toFloat();tag="card"
+            allowed={this@MainActivity.foreground&&!appLock.locked&&!revoked}
+            motion={motionEnabled}
         }
         progress=LinearProgressIndicator(this).apply { isIndeterminate=true; setIndicatorColor(lavender); trackColor=panel; visibility=View.GONE }
         layout.addView(progress,LinearLayout.LayoutParams(-1,dp(4)))
-        pageHost=FrameLayout(this)
-        layout.addView(pageHost,LinearLayout.LayoutParams(-1,0,1f))
+        pageHost=SwipePageHost(this).apply{
+            allowed={canManageOnline()&&currentPage in PageMotion.tabs&&dialogs.none{it.isShowing}}
+            navigate={dx,dy->PageMotion.swipe(currentPage,dx,dy,dp(64).toFloat())?.let{goTab(PageMotion.tabs.indexOf(it)+1)}}
+        }
+        val contentHost=FrameLayout(this)
+        contentHost.addView(pageHost,FrameLayout.LayoutParams(-1,-1))
+        contentHost.addView(status,FrameLayout.LayoutParams(-1,-2,Gravity.TOP).apply{setMargins(dp(16),dp(8),dp(16),0)})
+        layout.addView(contentHost,LinearLayout.LayoutParams(-1,0,1f))
         navigation=BottomNavigationView(this).apply {
             setBackgroundColor(this@MainActivity.background)
             itemIconTintList=ColorStateList.valueOf(lavender)
@@ -240,9 +252,6 @@ class MainActivity : Activity() {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             },12)
         }
-        actionRow("File explorer","Browse a selected folder or create a text file",R.drawable.ic_home) {
-            openExplorer()
-        }
         button("Create encrypted backup") {
             if(selectedFolder!=null) withRecovery { reviewFolder() } else withRecovery { backup() }
         }
@@ -295,7 +304,10 @@ class MainActivity : Activity() {
         rootHost.addView(lockScreen,FrameLayout.LayoutParams(-1,-1))
     }
     private fun lockInterface() {
+        if(::status.isInitialized)status.clearBanner()
         onlineGeneration++
+        onlineEntries=emptyList();categories=CategoryIndex();selectedCategory=null
+        if(::categoryChips.isInitialized)categoryChips.removeAllViews()
         if(::history.isInitialized)history.removeAllViews()
         previewFile?.delete();previewFile=null;previewAuthentication=null
         appLock.lock();authGeneration++
@@ -331,6 +343,7 @@ class MainActivity : Activity() {
         lockScreen.visibility=View.GONE;layout.visibility=View.VISIBLE
         if(revoked){showRevoked();return}
         while(!deferred.isEmpty()&&!appLock.locked){val item=deferred.removeFirst();item.first()}
+        if(!busy&&!revoked)reviewScreenshot()
     }
     private fun buildRevokedScreen(){
         revokedScreen=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(dp(32),dp(32),dp(32),dp(32));setBackgroundColor(this@MainActivity.background);visibility=View.GONE}
@@ -342,6 +355,10 @@ class MainActivity : Activity() {
     private fun showRevoked(){
         if(isDestroyed||isFinishing)return
         revoked=true
+        status.clearBanner()
+        onlineEntries=emptyList();categories=CategoryIndex();selectedCategory=null
+        if(::history.isInitialized)history.removeAllViews()
+        if(::categoryChips.isInitialized)categoryChips.removeAllViews()
         onlineGeneration++;previewAuthentication=null;previewFile?.delete();previewFile=null
         key.setText("");flow.reset()
         authentication?.cancel();biometricCleanup?.invoke();biometricCleanup=null
@@ -396,6 +413,17 @@ class MainActivity : Activity() {
         content.addView(text,LinearLayout.LayoutParams(0,-2,1f))
         content.addView(TextView(this).apply{this.text="›";textSize=26f;setTextColor(muted)})
         row.addView(content);controls.add(row);section.addView(row)
+        addPressMotion(row)
+    }
+    private fun addPressMotion(view:View){
+        view.setOnTouchListener{target,event->
+            if(motionEnabled&&ValueAnimator.areAnimatorsEnabled()){
+                val scale=if(event.actionMasked==android.view.MotionEvent.ACTION_DOWN).98f else 1f
+                if(event.actionMasked in setOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP,android.view.MotionEvent.ACTION_CANCEL))
+                    target.animate().scaleX(scale).scaleY(scale).setDuration(if(scale<1)90 else 160).setInterpolator(android.view.animation.PathInterpolator(.2f,0f,0f,1f)).start()
+            }
+            false
+        }
     }
     private fun watchChange(action:()->Unit)=object:android.text.TextWatcher {
         override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) {}
@@ -426,11 +454,23 @@ class MainActivity : Activity() {
         homeBackup=card("Last backup",lastBackup)
         button("Back up files") { goTab(2) }
         actionRow("Restore a backup","Verify and save a copy to your device",R.drawable.ic_restore) { goTab(3) }
-        actionRow("Local files","Explore only the folder you choose",R.drawable.ic_home) { openExplorer() }
         actionRow("Online explorer","Your device's encrypted backups",R.drawable.ic_backups) {showPage("history");withRecovery{loadHistory()}}
         buildingPage="history"
-        newSection("Online explorer","Names are decrypted on this device. Every file requires a fresh recovery unlock before preview.")
-        button("Unlock / refresh names") { withRecovery{loadHistory()} }
+        newSection("Your files","PRIVATE ONLINE LIBRARY")
+        val tools=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        val create=MaterialButton(this).apply{text="＋  Create";cornerRadius=dp(24);setOnClickListener{
+            if(!appLock.locked&&!busy&&!revoked){val menu=android.widget.PopupMenu(this@MainActivity,this);menu.menu.add("Folder");menu.menu.add("Text file");menu.setOnMenuItemClickListener{item->withRecovery{if(item.title=="Folder")createCategory()else createOnlineText()};true};menu.show()}
+        }}
+        val refresh=MaterialButton(this,null,com.google.android.material.R.attr.borderlessButtonStyle).apply{text="Refresh";setOnClickListener{if(!appLock.locked&&!busy)withRecovery{loadHistory()}}}
+        val viewMode=MaterialButton(this,null,com.google.android.material.R.attr.borderlessButtonStyle).apply{
+            text=if(appearance.getBoolean("onlineGrid",false))"List" else "Grid"
+            contentDescription="Switch online explorer between list and grid"
+            setOnClickListener{if(!appLock.locked&&!busy&&!revoked){val grid=!appearance.getBoolean("onlineGrid",false);appearance.edit().putBoolean("onlineGrid",grid).apply();text=if(grid)"List" else "Grid";renderOnlineLibrary()}}
+        }
+        controls.add(create);controls.add(refresh);controls.add(viewMode);tools.addView(create,LinearLayout.LayoutParams(0,-2,1f));tools.addView(refresh);tools.addView(viewMode);section.addView(tools)
+        categoryChips=com.google.android.material.chip.ChipGroup(this).apply{isSingleSelection=true;isSelectionRequired=true}
+        section.addView(categoryChips)
+        onlineSummary=label("Unlock to browse your files").apply{textSize=12f;setTextColor(muted)}
         history=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         section.addView(history)
         buildingPage="settings"
@@ -444,6 +484,23 @@ class MainActivity : Activity() {
             controls.add(this);section.addView(this)
         }
         sectionHeading("Make it yours")
+        com.google.android.material.materialswitch.MaterialSwitch(this).apply{
+            text="Floating screenshot shutter";isChecked=getSharedPreferences("screenshot-tool",MODE_PRIVATE).getBoolean("enabled",false)
+            setOnCheckedChangeListener{_,enabled->
+                if(enabled){
+                    dialog().setTitle("Enable screenshot shutter?")
+                        .setMessage("A zerotrust icon appears at the bottom right over other apps. Only tapping it captures the current screen. You must enable zerotrust's Accessibility service in Android settings. Captures wait privately for Save encrypted or Discard; nothing uploads automatically. Protected screens remain blocked. Android 11+ required. Long-press the icon to turn it off.")
+                        .setNegativeButton("Cancel"){_,_->isChecked=false}
+                        .setPositiveButton("Open Android settings"){_,_->
+                            if(Build.VERSION.SDK_INT>=30){getSharedPreferences("screenshot-tool",MODE_PRIVATE).edit().putBoolean("enabled",true).apply();startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))}
+                            else{isChecked=false;status.text="Accessibility screenshots require Android 11+."}
+                        }.show()
+                }else getSharedPreferences("screenshot-tool",MODE_PRIVATE).edit().putBoolean("enabled",false).apply()
+            }
+            controls.add(this);section.addView(this)
+        }
+        actionRow("Review pending screenshot","Save encrypted or discard · no automatic uploads",R.drawable.ic_shield){reviewScreenshot()}
+        actionRow("Screenshot icon layout","Resize or move the floating shutter",R.drawable.ic_settings){configureShutter()}
         actionRow("Colour palette","Lavender, Ocean or Grove",R.drawable.ic_settings) { chooseTheme() }
         CheckBox(this).apply {
             text="Animated transitions and theme changes"; isChecked=motionEnabled; setTextColor(ink)
@@ -453,22 +510,6 @@ class MainActivity : Activity() {
         sectionHeading("Support")
         actionRow("Help & privacy","Recovery, permissions and development limits",R.drawable.ic_shield) { showPage("help") }
         actionRow("Forget this server","Removes local pairing · does not revoke server access",R.drawable.ic_settings) { forgetPairing() }
-        buildingPage="explorer"
-        newSection("File explorer","Only the folder you explicitly select is visible. Tap a file to select it for backup; no files are opened or uploaded automatically.")
-        explorerPath=label("Selected folder")
-        button("Refresh folder") { refreshExplorer() }
-        button("New text file") { newTextFile() }
-        button("↑   Parent folder") { if(explorerTrail.size>1) { explorerTrail.removeAt(explorerTrail.lastIndex); refreshExplorer() } }
-        button("Select current folder for backup") {
-            val tree=requireNotNull(explorerTree)
-            selectedFolder=tree
-            selectedFolderId=explorerTrail.last().first
-            selected=emptyList()
-            selection.text="Selected folder: ${explorerTrail.last().second} · review before upload"
-            goTab(2)
-        }
-        explorerRows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-        section.addView(explorerRows)
         buildingPage="help"
         newSection("Help","Privacy, recovery and development limits")
         button("←   Settings") {goTab(4)}
@@ -476,23 +517,35 @@ class MainActivity : Activity() {
         card("Original recovery copy","Keep your original private key. Uninstall, biometric enrollment changes, Keystore loss and device loss can invalidate the saved copy. Explicitly remove the local copy and re-enter the SAME original key.")
         card("Hide screen","On by default: blocks normal screenshots/recording and protects recent-app previews. Turning off allows Android capture and may expose recent views. App authentication stays active either way.")
         card("While locked","Leaving the app hides content and clears the key field. Already-started transfers may finish with temporary key bytes, cleared when the job finishes. Results and pickers wait until app unlock. Locking does not cancel transfers.")
-        card("Local files","Explorer sees only your chosen folder. New text files are local PLAINTEXT until explicitly selected for encrypted backup. No broad access or persistent grant.")
+        card("File selection","Android's system picker chooses local files/folders for backup. Your files is the online explorer. New online text files upload only after Create & upload confirmation.")
         card("Limits","Files use 4 MiB chunks and server quota. Folder ZIPs retain 8 MiB / 100-entry limits. No scheduling, incremental snapshots or phone-restart resume. Development prototype, not audited or production ready.")
     }
     private fun showPage(name:String,animate:Boolean=true) {
         if(!pages.containsKey(name)) return
-        if(currentPage=="history"&&name!="history"){onlineGeneration++;if(::history.isInitialized)history.removeAllViews()}
+        val previousPage=currentPage
+        val direction=PageMotion.direction(previousPage,name)
+        val moving=animate&&direction!=0&&motionEnabled&&ValueAnimator.areAnimatorsEnabled()
+        if(currentPage=="history"&&name!="history"){
+            onlineGeneration++;onlineEntries=emptyList();categories=CategoryIndex();selectedCategory=null
+            if(::history.isInitialized)history.removeAllViews()
+            if(::categoryChips.isInitialized)categoryChips.removeAllViews()
+            if(::onlineSummary.isInitialized)onlineSummary.text="Unlock to browse your files"
+        }
         currentPage=name
         for(i in 0 until pageHost.childCount) {
             val view=pageHost.getChildAt(i)
-            view.animate().cancel(); view.visibility=if(view.tag==name) View.VISIBLE else View.GONE
-            view.alpha=1f; view.translationY=0f
-            pages[view.tag]?.let { content ->
-                for(j in 0 until content.childCount) { content.getChildAt(j).apply { animate().cancel(); alpha=1f; translationY=0f } }
+            view.animate().cancel();view.animate().setListener(null)
+            view.visibility=if(view.tag==name || (moving&&view.tag==previousPage)) View.VISIBLE else View.GONE
+            view.alpha=1f; view.translationY=0f;view.translationX=0f
+            if(moving&&view.tag==previousPage){
+                view.animate().alpha(0f).translationX(-direction*dp(48).toFloat()).setDuration(220).setInterpolator(android.view.animation.PathInterpolator(.2f,0f,0f,1f)).withEndAction{if(currentPage!=view.tag){view.visibility=View.GONE;view.translationX=0f;view.alpha=1f}}.start()
             }
-            if(view.tag==name && animate && motionEnabled && ValueAnimator.areAnimatorsEnabled()) {
-                view.alpha=0f; view.translationY=dp(12).toFloat()
-                view.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(android.view.animation.PathInterpolator(.2f,0f,0f,1f)).start()
+            pages[view.tag]?.let { content ->
+                for(j in 0 until content.childCount) { content.getChildAt(j).apply { animate().cancel(); alpha=1f; translationY=0f;scaleX=1f;scaleY=1f } }
+            }
+            if(view.tag==name && moving) {
+                view.alpha=0f;view.translationX=direction*dp(64).toFloat()
+                view.animate().alpha(1f).translationX(0f).setDuration(260).setInterpolator(android.view.animation.PathInterpolator(.2f,0f,0f,1f)).start()
             }
         }
         navigation.visibility=if(name in setOf("welcome","connect","recovery","complete")) View.GONE else View.VISIBLE
@@ -611,25 +664,6 @@ class MainActivity : Activity() {
             })
         }catch(e:Exception){authenticating=false;authentication=null;biometricCleanup?.invoke();biometricCleanup=null;throw e}
     }
-    private fun refreshExplorer() {
-        val tree=requireNotNull(explorerTree); val parent=explorerTrail.last().first
-        task({ SelectedFolderExplorer.list(contentResolver,tree,parent) }, { entries ->
-            controls.removeAll { control -> var p=control.parent; var found=false; while(p is ViewGroup) { if(p===explorerRows) { found=true; break }; p=p.parent }; found }
-            explorerRows.removeAllViews(); explorerPath.text=explorerTrail.joinToString(" / ") { it.second }
-            val previous=section; section=explorerRows
-            if(entries.isEmpty()) card("Empty folder","There are no readable items in this selected folder.")
-            entries.forEach { entry -> button((if(entry.directory) "▣  " else "▤  ")+entry.name+(if(entry.directory) "   →" else "\n"+(entry.size?.let { "$it bytes" } ?: "Size unknown"))) {
-                if(entry.directory) {
-                    check(explorerTrail.size<32 && explorerTrail.none { it.first==entry.id })
-                    explorerTrail.add(entry.id to entry.name); refreshExplorer()
-                } else {
-                    selected=listOf(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,entry.id)); selectedFolder=null
-                    selection.text="1 file selected: ${entry.name} · not uploaded"; goTab(2)
-                }
-            } }
-            section=previous; status.text="${entries.size} entries · selected folder only"
-        })
-    }
     private fun chooseTheme() {
         dialog().setTitle("Colour theme")
             .setItems(ThemePalette.names) { _,which ->
@@ -664,30 +698,17 @@ class MainActivity : Activity() {
         }
         tint(rootHost)
     }
-    private fun openExplorer(){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply{addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)},13)}
-    private fun newTextFile() {
-        val tree=explorerTree ?: return
-        val parent=explorerTrail.last().first
-        val content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),0)}
-        val name=EditText(this).apply{hint="Filename, e.g. notes.txt";isSingleLine=true;isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO}
-        val body=EditText(this).apply{hint="Text · up to 64 KiB UTF-8";minLines=4;maxLines=8;isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO;filters=arrayOf(android.text.InputFilter.LengthFilter(65536))}
-        content.addView(name);content.addView(body)
-        dialog().setTitle("New local plaintext file").setMessage("Saved only inside this selected folder. It will NOT upload automatically.").setView(content)
-            .setNegativeButton("Cancel",null).setPositiveButton("Create"){_,_->
-                try{
-                    val filename=LocalTextRules.filename(name.text.toString())
-                    val bytes=LocalTextRules.encode(body.text.toString())
-                    task({try{SelectedFolderExplorer.createText(contentResolver,tree,parent,filename,bytes)}finally{bytes.fill(0)}},{status.text="Local text file created · not backed up";refreshExplorer()})
-                }catch(e:Exception){status.text="Invalid filename or text exceeds 64 KiB UTF-8. Nothing created."}
-            }.show()
-    }
     private data class OnlineEntry(val id:String,val name:String,val size:Long)
     private fun loadHistory() {
         val c=connection();val k=recoveryKey();val generation=++onlineGeneration
         task({
             try{
                 val transport=BackupTransport(c.endpoint,c.device,c.token)
-                objectList(c).take(100).map{id->
+                val remote=RemoteFolders.load(transport,k)
+                val local=if(remote.version==null)categoryStore.load("${c.endpoint}\n${c.device}")else null
+                val index=if(local!=null&&local.categories.isNotEmpty())local else remote.index
+                val version=if(remote.version==null&&index.categories.isNotEmpty())RemoteFolders.save(transport,k,index,null)else remote.version
+                val entries=objectList(c).take(100).map{id->
                     try{
                         if(id.startsWith("file:")){
                             val file=id.removePrefix("file:");val m=ChunkedFile.manifest(k,file,transport.request("GET",file,filePart="manifest"));OnlineEntry(id,m.name,m.size)
@@ -699,21 +720,190 @@ class MainActivity : Activity() {
                     }catch(e:BackupTransport.HttpFailure){throw e}
                     catch(_:Exception){OnlineEntry(id,"Unavailable with this recovery key",-1)}
                 }
+                Triple(entries,index,version)
             }finally{k.fill(0)}
-        }, { entries ->
+        }, { (entries,index,version) ->
             if(generation!=onlineGeneration)return@task
+            onlineEntries=entries;categories=index;catalogueVersion=version
+            renderOnlineLibrary()
+            status.text="${entries.size} backups shown · first 100 · encrypted folders saved on server"
+        })
+    }
+    private fun renderOnlineLibrary(){
+            categoryChips.removeAllViews()
+            val names=listOf("All files","Uncategorized")+categories.categories
+            names.forEach{name->
+                val chip=com.google.android.material.chip.Chip(this).apply{text=if(name=="Uncategorized")"Unfiled" else name;isCheckable=true;isChecked=(selectedCategory?:"All files")==name;setOnClickListener{if(!busy){selectedCategory=if(name=="All files")null else name;renderOnlineLibrary()}}}
+                categoryChips.addView(chip)
+            }
             controls.removeAll { control -> var parent=control.parent; var found=false; while(parent is ViewGroup) { if(parent===history) { found=true; break }; parent=parent.parent }; found }
             history.removeAllViews()
             val previous=section; section=history
-            if(entries.isEmpty()) card("No backups yet","Create your first encrypted backup in the Backups tab.")
-            entries.forEach{entry->actionRow(entry.name,if(entry.size>=0) "${entry.size} bytes · unlock to open" else "Restore manually or check original recovery key",if(entry.name.endsWith(".zip",true))R.drawable.ic_backups else R.drawable.ic_restore){
-                dialog().setTitle(entry.name).setItems(arrayOf("Open · authenticate recovery key","Restore to chosen destination")){_,which->
-                    if(which==0)authenticatePreview(entry)else{objectId.setText(entry.id);goTab(3)}
+            val entries=onlineEntries.filter{entry->selectedCategory==null || if(selectedCategory=="Uncategorized")categories.assignments[entry.id]==null else categories.assignments[entry.id]==selectedCategory}
+            onlineSummary.text="${selectedCategory?:"All files"} · ${entries.size} files"
+            if(entries.isEmpty()) card("A place for your files","Create a text file here, or upload from the Backups tab. Folder names and membership are encrypted on your server.")
+            if(appearance.getBoolean("onlineGrid",false)){
+                val grid=GridLayout(this).apply{columnCount=2;useDefaultMargins=true;layoutParams=LinearLayout.LayoutParams(-1,-2)}
+                entries.forEach{entry->
+                    val tile=com.google.android.material.card.MaterialCardView(this).apply{
+                        radius=dp(22).toFloat();setCardBackgroundColor(panel);strokeWidth=0;isClickable=true;isFocusable=true
+                        contentDescription="${entry.name}. ${if(entry.size>=0)formatBytes(entry.size) else "Unavailable"}. File actions"
+                        layoutParams=GridLayout.LayoutParams().apply{width=0;columnSpec=GridLayout.spec(GridLayout.UNDEFINED,1f);setMargins(dp(4),dp(4),dp(4),dp(4))}
+                        setOnClickListener{if(canManageOnline())showOnlineActions(entry)}
+                    }
+                    val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(20),dp(18),dp(18));importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS}
+                    body.addView(ImageView(this).apply{setImageResource(if(entry.name.endsWith(".zip",true))R.drawable.ic_backups else R.drawable.ic_restore);imageTintList=ColorStateList.valueOf(lavender)},LinearLayout.LayoutParams(dp(34),dp(34)))
+                    body.addView(TextView(this).apply{text=entry.name;textSize=16f;setTextColor(ink);maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(16),0,dp(6))})
+                    body.addView(TextView(this).apply{text=if(entry.size>=0)formatBytes(entry.size)else "Unavailable";textSize=12f;setTextColor(muted)})
+                    tile.addView(body);addPressMotion(tile);controls.add(tile);grid.addView(tile)
+                }
+                history.addView(grid)
+            }else entries.forEach{entry->actionRow(entry.name,if(entry.size>=0) "${formatBytes(entry.size)}  ·  ${categories.assignments[entry.id]?:"Unfiled"}" else "Recovery key unavailable for this file",if(entry.name.endsWith(".zip",true))R.drawable.ic_backups else R.drawable.ic_restore){showOnlineActions(entry)}}
+            if(selectedCategory!=null&&selectedCategory!="Uncategorized")actionRow("Remove folder","Files stay backed up and become unfiled",R.drawable.ic_settings){
+                dialog().setTitle("Remove this folder?").setMessage("Only the encrypted folder organization is removed. No backed-up file is deleted.").setNegativeButton("Cancel",null).setPositiveButton("Remove"){_,_->
+                    try{val name=selectedCategory!!;updateCategories({it.remove(name)}){selectedCategory=null}}
+                    catch(e:Exception){status.text="Category could not be removed from local storage."}
                 }.show()
-            }}
+            }
             section=previous
-            status.text="${entries.size} backups shown · first 100 · names stay in memory only"
+    }
+    private fun canManageOnline()=!appLock.locked&&!revoked&&!busy&&!authenticating&&pending==null&&pendingFile==null
+    private fun showOnlineActions(entry:OnlineEntry){
+        dialog().setTitle(entry.name).setItems(arrayOf("Open securely","Restore a copy","Move to folder","Delete permanently")){_,which->
+            if(!canManageOnline())return@setItems
+            when(which){0->authenticatePreview(entry);1->{objectId.setText(entry.id);goTab(3)};2->withRecovery{assignCategory(entry)};3->deleteOnlineEntry(entry)}
+        }.show()
+    }
+    private fun deleteOnlineEntry(entry:OnlineEntry){
+        dialog().setTitle("Permanently delete this file?")
+            .setMessage("${entry.name}\n\nDeletes this backup and its encrypted chunks from the server. No trash or undo. Other files and the phone's original are not removed.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Delete permanently"){_,_->
+                if(!canManageOnline())return@setPositiveButton
+                val c=connection();val generation=onlineGeneration
+                task({
+                    val transport=BackupTransport(c.endpoint,c.device,c.token)
+                    if(entry.id.startsWith("file:"))transport.request("DELETE",entry.id.removePrefix("file:"),filePart="delete")
+                    else transport.request("DELETE",entry.id)
+                    Unit
+                },{
+                    if(generation!=onlineGeneration)return@task
+                    onlineEntries=onlineEntries.filterNot{it.id==entry.id}
+                    if(objectId.text.toString().trim()==entry.id)objectId.setText("")
+                    previewFile?.delete();previewFile=null
+                    renderOnlineLibrary()
+                    status.text="Backup permanently deleted from server."
+                    // Catalogue cleanup is a separate transaction: never claim it undid a deletion.
+                    if(categories.assignments.containsKey(entry.id))withRecovery{
+                        updateCategories({it.assign(entry.id,null)}){status.text="File deleted and encrypted folder assignment removed."}
+                    }
+                })
+            }.show()
+    }
+    private fun formatBytes(size:Long)=when{size>=1048576->"%.1f MiB".format(size/1048576.0);size>=1024->"%.1f KiB".format(size/1024.0);else->"$size bytes"}
+    private fun configureShutter(){
+        val prefs=getSharedPreferences("screenshot-tool",MODE_PRIVATE)
+        val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(24),dp(8),dp(24),dp(8))}
+        val preview=FrameLayout(this).apply{background=rounded(panel,20)}
+        val icon=ImageView(this).apply{setImageResource(R.mipmap.ic_launcher);contentDescription="Shutter layout preview"}
+        preview.addView(icon,FrameLayout.LayoutParams(dp(40),dp(40)))
+        body.addView(preview,LinearLayout.LayoutParams(-1,dp(180)))
+        fun redraw(){preview.post{
+            val size=dp(ShutterPosition.size(prefs.getInt("size",56)))/2
+            icon.layoutParams=FrameLayout.LayoutParams(size,size).apply{leftMargin=ShutterPosition.pixel(prefs.getFloat("x",.95f),preview.width,size);topMargin=ShutterPosition.pixel(prefs.getFloat("y",.9f),preview.height,size)}
+        }}
+        fun slider(title:String,key:String,minimum:Float,maximum:Float,value:Float){
+            val label=TextView(this).apply{text=title;setTextColor(ink);setPadding(0,dp(12),0,0)};body.addView(label)
+            val control=com.google.android.material.slider.Slider(this).apply{
+                valueFrom=minimum;valueTo=maximum;stepSize=1f;this.value=value.coerceIn(minimum,maximum);contentDescription=title
+                addOnChangeListener{_,selected,user->if(user){if(key=="size")prefs.edit().putInt(key,selected.toInt()).apply()else prefs.edit().putFloat(key,selected/100f).apply();redraw()}}
+            };body.addView(control)
+        }
+        slider("Icon size (48–96 dp)","size",48f,96f,prefs.getInt("size",56).toFloat())
+        slider("Horizontal position · left to right","x",0f,100f,prefs.getFloat("x",.95f)*100)
+        slider("Vertical position · top to bottom","y",0f,100f,prefs.getFloat("y",.9f)*100)
+        redraw()
+        dialog().setTitle("Screenshot icon layout").setMessage("Changes apply live and are saved. You can also drag the floating icon; dragging never takes a screenshot. Long-press without dragging turns it off.").setView(body)
+            .setPositiveButton("Done",null).setNeutralButton("Reset"){_,_->prefs.edit().putInt("size",56).putFloat("x",.95f).putFloat("y",.90f).apply();configureShutter()}.show()
+    }
+    private fun reviewScreenshot(){
+        if(appLock.locked||revoked||busy||isDestroyed||screenshotReview?.isShowing==true)return
+        val file=ScreenshotInbox.pending(this)?:return
+        val options=android.graphics.BitmapFactory.Options().apply{inSampleSize=4}
+        val bitmap=android.graphics.BitmapFactory.decodeFile(file.path,options)
+        val image=ImageView(this).apply{setImageBitmap(bitmap);adjustViewBounds=true;contentDescription="Your pending screenshot";maxHeight=dp(380)}
+        val shown=dialog().setTitle("Save this screenshot?")
+            .setMessage("Captured only from your shutter tap. Save encrypts it and uploads to your device's Screenshots folder. Discard removes this temporary capture.")
+            .setView(image).setNegativeButton("Discard"){_,_->ScreenshotInbox.discard(this);status.text="Screenshot discarded."}
+            .setPositiveButton("Save encrypted"){_,_->
+                screenshotReview=null
+                try{withRecovery{uploadScreenshot(file)}}catch(e:Exception){status.text=errorText(e)}
+            }.create()
+        screenshotReview=shown
+        shown.setOnDismissListener{dialogs.remove(shown);screenshotReview=null;image.setImageDrawable(null);bitmap?.recycle()}
+        shown.show()
+    }
+    private fun uploadScreenshot(file:java.io.File){
+        if(!file.exists()){status.text="Pending screenshot expired or was discarded.";return}
+        val c=connection();val k=recoveryKey()
+        val name="Screenshot-"+java.text.SimpleDateFormat("yyyyMMdd-HHmmss",java.util.Locale.ROOT).format(java.util.Date(file.lastModified()))+".png"
+        task({
+            try{
+                val transport=BackupTransport(c.endpoint,c.device,c.token)
+                val loaded=RemoteFolders.load(transport,k)
+                val id=file.inputStream().use{input->ChunkedFile.upload(k,name,input,{path,blob->transport.putPart(path.substringBefore('/'),path.substringAfter('/'),blob)},{id,blob->transport.putPart(id,"manifest",blob)},{})}
+                // Upload confirmed; preserve its ID even if folder publication conflicts.
+                var organized=true
+                try{
+                    if("Screenshots" !in loaded.index.categories)loaded.index.add("Screenshots")
+                    loaded.index.assign("file:$id","Screenshots")
+                    RemoteFolders.save(transport,k,loaded.index,loaded.version)
+                }catch(_:Exception){organized=false}
+                ScreenshotInbox.discard(this)
+                "file:$id" to organized
+            }finally{k.fill(0)}
+        },{(id,organized)->objectId.setText(id);status.text=if(organized)"Screenshot encrypted, verified and saved in Screenshots."else "Screenshot encrypted and verified; folder update failed. Find it in All files. Temporary capture removed."})
+    }
+    private fun updateCategories(change:(CategoryIndex)->Unit,after:()->Unit={}){
+        val next=CategoryIndex.decode(categories.encode());change(next)
+        val c=connection();val k=recoveryKey();val expected=catalogueVersion;val generation=onlineGeneration
+        task({try{RemoteFolders.save(BackupTransport(c.endpoint,c.device,c.token),k,next,expected)}finally{k.fill(0)}},{version->
+            if(generation==onlineGeneration){categories=next;catalogueVersion=version;after();renderOnlineLibrary();status.text="Encrypted folder changes saved and verified on server."}
         })
+    }
+    private fun createCategory(){
+        val input=EditText(this).apply{hint="e.g. Documents";isSingleLine=true;isSaveEnabled=false;filters=arrayOf(android.text.InputFilter.LengthFilter(40))}
+        dialog().setTitle("New encrypted folder").setMessage("The folder and file membership stay on your server, encrypted with your original recovery key. Windows cannot read the names.").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Create"){_,_->
+            try{val name=input.text.toString().trim();updateCategories({it.add(name)}){selectedCategory=name}}catch(e:Exception){status.text="Choose a unique folder name (1–40 characters). Folder was not confirmed saved."}
+        }.show()
+    }
+    private fun assignCategory(entry:OnlineEntry){
+        val labels=listOf("Uncategorized")+categories.categories
+        dialog().setTitle("Move to encrypted folder").setItems(labels.toTypedArray()){_,which->try{updateCategories({it.assign(entry.id,if(which==0)null else labels[which])})}catch(e:Exception){status.text="Folder assignment could not be saved."}}.show()
+    }
+    private fun createOnlineText(){
+        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),0)}
+        val filename=EditText(this).apply{hint="Filename, e.g. notes.txt";isSingleLine=true;isSaveEnabled=false}
+        val content=EditText(this).apply{hint="Write your text";minLines=5;maxLines=12;isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO;filters=arrayOf(android.text.InputFilter.LengthFilter(65536))}
+        box.addView(filename);box.addView(content)
+        dialog().setTitle("New encrypted text file").setMessage("Create uploads this text as a NEW encrypted backup. Existing files are never overwritten. Up to 64 KiB UTF-8.").setView(box).setNegativeButton("Cancel",null).setPositiveButton("Create & upload"){_,_->
+            try{
+                val name=LocalTextRules.filename(filename.text.toString().trim());require(name.endsWith(".txt",true)||name.endsWith(".md",true)){"Use .txt or .md"}
+                require(onlineEntries.none{it.name.equals(name,true)}){"Choose another filename"}
+                val bytes=LocalTextRules.encode(content.text.toString());val k=try{recoveryKey()}catch(e:Exception){bytes.fill(0);throw e}
+                val c=try{connection()}catch(e:Exception){bytes.fill(0);k.fill(0);throw e}
+                val category=selectedCategory?.takeIf{it!="Uncategorized"};val generation=onlineGeneration
+                task({try{
+                    val transport=BackupTransport(c.endpoint,c.device,c.token)
+                    "file:"+ChunkedFile.upload(k,name,java.io.ByteArrayInputStream(bytes),{path,blob->transport.putPart(path.substringBefore('/'),path.substringAfter('/'),blob)},{id,blob->transport.putPart(id,"manifest",blob)},{})
+                }finally{bytes.fill(0);k.fill(0)}},{id->
+                    if(generation==onlineGeneration){
+                        if(category!=null){try{updateCategories({it.assign(id,category)})}catch(e:Exception){status.text="File uploaded, but encrypted folder assignment was not saved."}}
+                        else {status.text="Encrypted text file uploaded and verified.";withRecovery{loadHistory()}}
+                    }
+                    objectId.setText(id)
+                })
+            }catch(e:Exception){status.text="Use a unique .txt/.md filename and text up to 64 KiB. ${errorText(e)}"}
+        }.show()
     }
     private fun authenticatePreview(entry:OnlineEntry){
         if(recoveryStore.exists()){
@@ -825,7 +1015,7 @@ class MainActivity : Activity() {
             .setMessage("Removes saved pairing and its on-device recovery-key copy. Keep your separate recovery key first. Server access is not revoked and encrypted backups are not deleted.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Forget") { _,_ ->
-                task({ recoveryStore.forget(); pairing.forget() }, {
+                task({ categoryStore.forget();recoveryStore.forget(); pairing.forget() }, {
                     endpoint.setText(ServerEndpoint.LOCAL); device.setText(""); token.setText(""); key.setText("")
                     flow.reset(); connectionSummary="Not paired"; showPage("connect")
                     status.text = "Local pairing forgotten. Revoke the old token on your server if necessary."
@@ -1100,14 +1290,6 @@ class MainActivity : Activity() {
             task({try {requireNotNull(contentResolver.openOutputStream(uri,"w")).use{out->temp.inputStream().use{it.copyTo(out)}}}finally{temp.delete()}},{status.text="Verified large file restored to selected destination"})
             return
         }
-        if(requestCode==13 && resultCode==RESULT_OK) {
-            explorerTree=data?.data
-            explorerTree?.let { tree ->
-                explorerTrail.clear(); explorerTrail.add(android.provider.DocumentsContract.getTreeDocumentId(tree) to "Selected folder")
-                showPage("explorer"); refreshExplorer()
-            }
-            return
-        }
         val scan = IntentIntegrator.parseActivityResult(requestCode,resultCode,data)
         if (scan != null) {
             val contents = scan.contents
@@ -1163,11 +1345,11 @@ class MainActivity : Activity() {
             "recovery" -> showPage("connect")
             "complete" -> showPage("recovery")
             "history" -> goTab(2)
-            "explorer" -> if(explorerTrail.size>1) { explorerTrail.removeAt(explorerTrail.lastIndex); refreshExplorer() } else goTab(2)
             else -> goTab(1)
         }
     }
     override fun onDestroy() {
+        if(::status.isInitialized)status.clearBanner()
         previewFile?.delete();previewFile=null;previewAuthentication=null
         pairingMonitor.removeCallbacksAndMessages(null)
         appLock.lock();authGeneration++;appAuthentication?.cancel()
@@ -1195,5 +1377,9 @@ class MainActivity : Activity() {
         pairingMonitor.removeCallbacks(monitor);pairingMonitor.post(monitor)
         // Explicit retry avoids prompt loops after cancel or returning from pickers.
         if(::lockScreen.isInitialized && appLock.locked){layout.visibility=View.INVISIBLE;lockScreen.visibility=View.VISIBLE}
+    }
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent);setIntent(intent)
+        if(intent.getBooleanExtra("reviewScreenshot",false))whenUnlocked({reviewScreenshot()})
     }
 }

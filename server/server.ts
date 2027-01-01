@@ -61,6 +61,35 @@ export async function createBackupServer(root: string, devices: Devices, quota =
         const dir=join(root,device);await mkdir(dir,{recursive:true});
         await chunkRequest(req,res,dir,id,part,deviceQuotas[device]??quota,serialize);return;
       }
+      const catalogue=req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/catalogue$/);
+      if(catalogue){
+        const device=catalogue[1];
+        if(!authorized(req,devices,device)){reply(res,401,{error:'unauthorized'});return;}
+        if(!admitted(device,res))return;admittedDevice=device;
+        const dir=join(root,device);await mkdir(dir,{recursive:true});const path=join(dir,'catalogue');
+        const version=(blob:Buffer)=>'"'+createHash('sha256').update(blob).digest('hex')+'"';
+        if(req.method==='GET'){
+          const blob=await readFile(path);if(blob.length>1024*1024)throw new Error('Invalid catalogue');
+          res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':blob.length,'Cache-Control':'no-store','ETag':version(blob)});res.end(blob);return;
+        }
+        if(req.method!=='PUT'){reply(res,405,{error:'method'});return;}
+        const size=Number(req.headers['content-length']);
+        if(req.headers['content-type']!=='application/octet-stream'||!Number.isSafeInteger(size)||size<69||size>1024*1024){reply(res,400,{error:'invalid_catalogue'});return;}
+        let total=0;const pieces:Buffer[]=[];
+        for await(const piece of req){total+=piece.length;if(total>size){reply(res,400,{error:'invalid_size'});return;}pieces.push(piece);}
+        if(total!==size){reply(res,400,{error:'invalid_size'});return;}
+        const blob=Buffer.concat(pieces,total);
+        if(blob.subarray(0,4).toString()!=='ZTC1'||!/^[a-f0-9]{32}$/.test(blob.subarray(4,36).toString())){reply(res,400,{error:'invalid_catalogue'});return;}
+        const code=await serialize(async()=>{
+          const existing=await readFile(path).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+          if(existing?.equals(blob))return 200;
+          if(existing?req.headers['if-match']!==version(existing):req.headers['if-none-match']!=='*')return 409;
+          if(await deviceBytes(dir)-(existing?.length??0)+blob.length>(deviceQuotas[device]??quota))return 507;
+          const tmp=join(dir,'.catalogue-'+randomUUID());
+          try{await writeFile(tmp,blob,{flag:'wx',mode:0o600,flush:true});await rename(tmp,path);}finally{await unlink(tmp).catch(()=>{});}
+          return 200;
+        });reply(res,code,{ok:code===200});return;
+      }
       const match = req.url?.match(/^\/v1\/devices\/([a-f0-9]{32})\/objects(?:\/([a-f0-9]{32}))?$/);
       if (!match) { reply(res, 404, {error:'not_found'}); return; }
       const [, device, id] = match;

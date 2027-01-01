@@ -11,6 +11,24 @@ import {storageStats} from './admin.ts';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {pairingPayload,pairingMatrix,normalizePairingEndpoint} from './pairing.ts';
 import {acquireOperatorLock,inspectOperatorLock,recoverOperatorLock} from './operator-lock.ts';
+test('opaque catalogue: conditional writes, read-back, isolation and persistence',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'zt-catalogue-'));const id=randomBytes(16).toString('hex'),token=randomBytes(32).toString('base64url');
+ const server=await createBackupServer(root,{[id]:createHash('sha256').update(token).digest('hex')});
+ await new Promise<void>(ok=>server.listen(0,'127.0.0.1',ok));
+ try{
+  const address=server.address();assert.ok(address&&typeof address!=='string');const url='http://127.0.0.1:'+address.port+'/v1/devices/'+id+'/catalogue';
+  const headers={Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'};
+  const blob=Buffer.concat([Buffer.from('ZTC1'+randomBytes(16).toString('hex')),Buffer.from('ZT01'),randomBytes(64)]);
+  assert.equal((await fetch(url)).status,401);assert.equal((await fetch(url,{headers})).status,404);
+  assert.equal((await fetch(url,{method:'PUT',headers,body:blob})).status,409);
+  assert.equal((await fetch(url,{method:'PUT',headers:{...headers,'If-None-Match':'*'},body:blob})).status,200);
+  const response=await fetch(url,{headers});assert.deepEqual(Buffer.from(await response.arrayBuffer()),blob);
+  const version=response.headers.get('etag')!;const next=Buffer.concat([blob.subarray(0,40),randomBytes(64)]);
+  assert.equal((await fetch(url,{method:'PUT',headers:{...headers,'If-None-Match':'*'},body:next})).status,409);
+  assert.equal((await fetch(url,{method:'PUT',headers:{...headers,'If-Match':version},body:next})).status,200);
+  assert.deepEqual(await readFile(join(root,id,'catalogue')),next);
+ }finally{await new Promise<void>(ok=>server.close(()=>ok()));await rm(root,{recursive:true,force:true});}
+});
 test('authenticated ciphertext storage, isolation, retry, delete', async () => {
   const root = await mkdtemp(join(tmpdir(),'zt-'));
   const a = randomBytes(16).toString('hex'), b = randomBytes(16).toString('hex');

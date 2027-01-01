@@ -43,6 +43,9 @@ class LocalDevelopmentChecks : Instrumentation() {
         }
     }
     private fun checkRecoveryPolicy() {
+        check(ScreenshotInbox.expired(1,1+ScreenshotInbox.MAX_AGE+1))
+        check(!ScreenshotInbox.expired(100,101))
+        check(ScreenshotInbox.expired(200,100))
         val saved=RecoveryKeyStore(targetContext)
         if(!saved.exists()) check(runCatching { saved.prepareLoad() }.isFailure)
         check(ThemePalette.index(-1)==0 && ThemePalette.index(999)==0)

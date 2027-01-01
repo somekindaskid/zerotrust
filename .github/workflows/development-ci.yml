@@ -2,12 +2,16 @@ name: Development CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, development-reliability-2026-12-14]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: development-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   transport:
@@ -42,6 +46,12 @@ jobs:
           java -jar "$RUNNER_TEMP/pairing-test.jar"
           "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/SetupFlow.kt client/tests/SetupFlowTest.kt -include-runtime -d "$RUNNER_TEMP/setup-test.jar"
           java -jar "$RUNNER_TEMP/setup-test.jar"
+          for check in CategoryIndex PageMotion ShutterPosition; do
+            "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" "client/app/src/main/java/life/zerotrust/dev/$check.kt" "client/tests/${check}Test.kt" -include-runtime -d "$RUNNER_TEMP/$check.jar"
+            java -jar "$RUNNER_TEMP/$check.jar"
+          done
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,BackupTransport,CategoryIndex,RemoteFolders}.kt client/tests/RemoteFoldersTest.kt -include-runtime -d "$RUNNER_TEMP/folders-test.jar"
+          java -jar "$RUNNER_TEMP/folders-test.jar"
           "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,BackupTransport,ChunkedFile}.kt client/tests/ChunkedFileTest.kt -include-runtime -d "$RUNNER_TEMP/chunk-test.jar"
           java -jar "$RUNNER_TEMP/chunk-test.jar"
           node --experimental-strip-types server/chunk-integration.ts "$RUNNER_TEMP/chunk-test.jar"
@@ -73,14 +83,18 @@ jobs:
       - name: Package Windows development server
         shell: pwsh
         run: |
+          python server/package-windows.py
           New-Item -ItemType Directory -Path out -Force | Out-Null
-          Compress-Archive -Path server/package.json,server/package-lock.json,server/node_modules,server/pairing.ts,server/chunks.ts,server/operator-lock.ts,server/device-settings.ts,server/live-control.ts,server/quota.ts,server/server.ts,server/cli.ts,server/admin.ts,server/https-config.ts,server/https.example.json,server/HTTPS.md,server/zerotrust-gui.ps1,server/zerotrust-gui.cmd,server/README.md -DestinationPath out/zerotrust-windows.zip -Force
+          Copy-Item dist/zerotrust-windows-qr.zip out/zerotrust-windows.zip
+          (Get-FileHash out/zerotrust-windows.zip -Algorithm SHA256).Hash.ToLower() + '  zerotrust-windows.zip' | Set-Content out/zerotrust-windows.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: zerotrust-development-windows
-          path: out/zerotrust-windows.zip
+          path: |
+            out/zerotrust-windows.zip
+            out/zerotrust-windows.zip.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
   android:
     runs-on: ubuntu-latest
@@ -111,12 +125,17 @@ jobs:
       - name: Build development APK
         working-directory: client
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest
+      - name: Hash development APK
+        working-directory: client/app/build/outputs/apk/debug
+        run: sha256sum app-debug.apk > app-debug.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: zerotrust-development-apk
-          path: client/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            client/app/build/outputs/apk/debug/app-debug.apk
+            client/app/build/outputs/apk/debug/app-debug.apk.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
       - uses: actions/upload-artifact@v4
         with:

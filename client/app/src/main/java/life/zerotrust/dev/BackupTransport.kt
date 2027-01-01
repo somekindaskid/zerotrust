@@ -13,14 +13,14 @@ class BackupTransport(private val endpoint: String, private val device: String, 
         require(ServerEndpoint.normalize(endpoint) == endpoint)
         require(device.matches(Regex("[a-f0-9]{32}")) && token.matches(Regex("[A-Za-z0-9_-]{43}")))
     }
-    fun request(method: String, id: String? = null, payload: ByteArray? = null, filePart:String?=null): ByteArray {
+    fun request(method: String, id: String? = null, payload: ByteArray? = null, filePart:String?=null, catalogue:Boolean=false,expectedCatalogue:String?=null): ByteArray {
         require(method in setOf("GET", "PUT", "DELETE"))
         require(id == null || id.matches(Regex("[a-f0-9]{32}")))
         require(filePart==null || (id!=null && (filePart=="manifest" || filePart=="delete" || filePart.matches(Regex("[a-f0-9]{32}")))))
         require((method == "PUT") == (payload != null))
-        require(method == "GET" || id != null)
+        require(method == "GET" || id != null || catalogue)
         require(payload == null || payload.size in 37..(Vault.MAX_FILE + 8192))
-        val path=if(filePart==null) "/objects"+(id?.let { "/$it" } ?: "") else "/files/$id"+(if(filePart=="delete") "" else "/$filePart")
+        val path=if(catalogue) "/catalogue" else if(filePart==null) "/objects"+(id?.let { "/$it" } ?: "") else "/files/$id"+(if(filePart=="delete") "" else "/$filePart")
         val conn = URL(endpoint + "/v1/devices/" + device + path).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
@@ -29,6 +29,7 @@ class BackupTransport(private val endpoint: String, private val device: String, 
             conn.connectTimeout = 10000
             conn.readTimeout = 30000
             conn.setRequestProperty("Authorization", "Bearer $token")
+            if(catalogue&&method=="PUT")conn.setRequestProperty(if(expectedCatalogue==null)"If-None-Match" else "If-Match",expectedCatalogue?:"*")
             if (payload != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/octet-stream")
@@ -47,7 +48,7 @@ class BackupTransport(private val endpoint: String, private val device: String, 
                 throw HttpFailure(code,denied)
             }
             if (code != 200 && !(method == "PUT" && code == 201)) throw InvalidResponse()
-            val binary = method == "GET" && id != null
+            val binary = method == "GET" && (id != null || catalogue)
             val expected = if (binary) "application/octet-stream" else "application/json"
             if (conn.contentType?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT) != expected) throw InvalidResponse()
             val max = if (binary) Vault.MAX_FILE + 8192 else if (method == "GET") 400000 else 1024
