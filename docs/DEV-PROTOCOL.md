@@ -1,6 +1,6 @@
 # Development-only protocol 0.1
 
-This is a small prototype, **not the approved production protocol**. It uses synthetic files of at most 8 MiB; no folders, automatic jobs, snapshots, incremental transfer, export, or remote network access.
+This is a small prototype, **not the approved production protocol**. The original prototype uses synthetic files of at most 8 MiB; the review branch adds bounded folder archives described below. No automatic jobs, snapshots, incremental transfer, export, or remote network access.
 
 The development Android APK uses an explicit system file picker. Windows binds only to 127.0.0.1:8787. A developer-controlled USB adb reverse connection provides local testing; never expose this cleartext endpoint to a LAN or internet. The release manifest disables cleartext and is not deployable. Production requires independently reviewed HTTPS enrolment, key hierarchy, Keystore integration, recovery and authenticated snapshot design.
 
@@ -11,3 +11,7 @@ Each object uses an independent random 128-bit hex ID. Wire bytes: ASCII ZT01, 1
 API at /v1/devices/{device}/objects: GET lists opaque IDs. PUT /{id} uploads exact ciphertext (application/octet-stream, fixed content length); identical retries return 200, different bytes under same ID return 409, new writes return 201. GET /{id} returns ciphertext; DELETE /{id} permanently deletes. Each operation requires the device bearer token. No arbitrary filenames or paths. Quota: 128 MiB and 10,000 objects/device; global quotas and abuse protection are pending. Local CLI handles token enrolment/revocation and stats with the server stopped.
 
 Known limits: no HTTPS, no rollback protection, no backup catalogue integrity, no retention or deletion recovery, no automatic retry after app restart, no secure local persistence, no full Android lifecycle or Windows tests, no independent review. The server learns ciphertext sizes and object IDs and can destroy or withhold data. A failed destination write can leave a partial file. Do not use with real data.
+
+## Review branch additions (2026-12-14)
+
+The original local wire format remains unchanged. The Android client can explicitly remember one local device ID/token using Android Keystore-backed encryption; the recovery/content key remains session-only. A manually chosen SAF folder can be converted to a bounded ZIP and encrypted as one normal ZT01 object, restored as a ZIP without automatic extraction. The original limits apply to the entire ZIP and raw input; no new manifest, snapshot, resume-across-restart, remote identity or production format has been approved. No persistent folder access is granted.

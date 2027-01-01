@@ -2,14 +2,65 @@ name: Development CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, development-reliability-2026-12-14]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: development-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  transport:
+    name: Kotlin to Node local backup verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch pinned Kotlin test compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip -o "$RUNNER_TEMP/kotlin.zip"
+          printf '0352c0a45bd22f80f6b26e485cd04da8047baa5de54865281fb9f89a4a7bcf2a  %s\n' "$RUNNER_TEMP/kotlin.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP/kotlin"
+      - name: Compile and run real transport and restore checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix server ci --ignore-scripts
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,BackupTransport}.kt client/tests/TransportTest.kt -include-runtime -d "$RUNNER_TEMP/transport-test.jar"
+          java -jar "$RUNNER_TEMP/transport-test.jar"
+          node --experimental-strip-types server/transport-test.ts "$RUNNER_TEMP/transport-test.jar"
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,PairingCode}.kt client/tests/PairingCodeTest.kt -include-runtime -d "$RUNNER_TEMP/pairing-test.jar"
+          java -jar "$RUNNER_TEMP/pairing-test.jar"
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/SetupFlow.kt client/tests/SetupFlowTest.kt -include-runtime -d "$RUNNER_TEMP/setup-test.jar"
+          java -jar "$RUNNER_TEMP/setup-test.jar"
+          for check in CategoryIndex PageMotion ShutterPosition; do
+            "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" "client/app/src/main/java/life/zerotrust/dev/$check.kt" "client/tests/${check}Test.kt" -include-runtime -d "$RUNNER_TEMP/$check.jar"
+            java -jar "$RUNNER_TEMP/$check.jar"
+          done
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,BackupTransport,CategoryIndex,RemoteFolders}.kt client/tests/RemoteFoldersTest.kt -include-runtime -d "$RUNNER_TEMP/folders-test.jar"
+          java -jar "$RUNNER_TEMP/folders-test.jar"
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{Vault,ServerEndpoint,BackupTransport,ChunkedFile}.kt client/tests/ChunkedFileTest.kt -include-runtime -d "$RUNNER_TEMP/chunk-test.jar"
+          java -jar "$RUNNER_TEMP/chunk-test.jar"
+          node --experimental-strip-types server/chunk-integration.ts "$RUNNER_TEMP/chunk-test.jar"
+          curl --fail --location --silent --show-error https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o "$RUNNER_TEMP/zxing.jar"
+          printf '8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  %s\n' "$RUNNER_TEMP/zxing.jar" | sha256sum --check
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" client/app/src/main/java/life/zerotrust/dev/{ServerEndpoint,PairingCode}.kt client/tests/QrInteropTest.kt -cp "$RUNNER_TEMP/zxing.jar" -include-runtime -d "$RUNNER_TEMP/qr-test.jar"
+          node --experimental-strip-types server/qr-interop-test.ts "$RUNNER_TEMP/qr-test.jar" "$RUNNER_TEMP/zxing.jar"
+          npm --prefix server run test:https
+
   server:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -20,19 +71,30 @@ jobs:
           node-version: '22'
       - name: Server integration tests
         working-directory: server
-        run: npm test
+        run: npm ci --ignore-scripts && npm test && npm run test:live
 
+      - name: Validate native Windows GUI script syntax
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path server/zerotrust-gui.ps1).Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
       - name: Package Windows development server
         shell: pwsh
         run: |
+          python server/package-windows.py
           New-Item -ItemType Directory -Path out -Force | Out-Null
-          Compress-Archive -Path server/package.json,server/server.ts,server/cli.ts,server/README.md -DestinationPath out/zerotrust-windows.zip -Force
+          Copy-Item dist/zerotrust-windows-qr.zip out/zerotrust-windows.zip
+          (Get-FileHash out/zerotrust-windows.zip -Algorithm SHA256).Hash.ToLower() + '  zerotrust-windows.zip' | Set-Content out/zerotrust-windows.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: zerotrust-development-windows
-          path: out/zerotrust-windows.zip
+          path: |
+            out/zerotrust-windows.zip
+            out/zerotrust-windows.zip.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
   android:
     runs-on: ubuntu-latest
@@ -46,22 +108,97 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Install Android SDK platform
-        run: sdkmanager "platforms;android-35"
+      - name: Locate runner Android SDK and install required packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$(dirname "$manager")" >> "$GITHUB_PATH"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
       - name: Build development APK
         working-directory: client
-        run: gradle --no-daemon :app:assembleDebug
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest
+      - name: Hash development APK
+        working-directory: client/app/build/outputs/apk/debug
+        run: sha256sum app-debug.apk > app-debug.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: zerotrust-development-apk
-          path: client/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            client/app/build/outputs/apk/debug/app-debug.apk
+            client/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zerotrust-development-android-checks
+          path: client/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
           retention-days: 7
+
+  prerelease:
+    name: Publish development pre-release
+    needs: [server, android, transport]
+    if: github.ref == 'refs/heads/development-reliability-2026-12-14' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zerotrust-development-apk
+          path: release/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: zerotrust-development-windows
+          path: release/windows
+      - name: Verify build assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release/android && sha256sum --check app-debug.apk.sha256)
+          (cd release/windows && sha256sum --check zerotrust-windows.zip.sha256)
+      - name: Create immutable development pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ github.sha }}
+          BUILD_RUN: ${{ github.run_id }}
+          BUILD_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          tag="dev-${BUILD_RUN}-${BUILD_ATTEMPT}"
+          notes="Development build from commit ${BUILD_SHA}.
+
+          Experimental pre-release for synthetic test data only. Not a production release or independently audited backup system.
+
+          Android: app-debug.apk is development-signed. Its signing key may differ from existing installations; protect recovery material and do not clear user data to bypass a signature mismatch.
+
+          Windows: zerotrust-windows.zip contains the native GUI scripts and server dependencies, not an EXE. Install Node.js 22.16+ and launch server/zerotrust-gui.cmd. Preserve your storage, secrets and local configuration when upgrading.
+
+          SHA-256 files are included. Automated build/tests passed before publication; physical Android and Windows GUI end-to-end testing is not implied.
+
+          Build: https://github.com/${GH_REPO}/actions/runs/${BUILD_RUN}"
+          gh release create "$tag" --repo "$GH_REPO" --target "$BUILD_SHA" \
+            --title "zerotrust development ${BUILD_SHA:0:7}" --prerelease --latest=false \
+            --notes "$notes" \
+            release/android/app-debug.apk release/android/app-debug.apk.sha256 \
+            release/windows/zerotrust-windows.zip release/windows/zerotrust-windows.zip.sha256
 
   loof:
     name: Upload development builds to Loof
     environment: LOOF_ANDROID_UPLOAD_KEY
-    needs: [server, android]
+    needs: [server, android, transport]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15

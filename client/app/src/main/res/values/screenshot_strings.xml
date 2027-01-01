@@ -1,0 +1,4 @@
+<resources>
+    <string name="screenshot_accessibility_label">zerotrust screenshot shutter</string>
+    <string name="screenshot_accessibility_description">Optional floating screenshot shutter. Captures only when you tap the zerotrust icon, then opens the app for authentication and Save encrypted or Discard. No automatic screen monitoring or UI-content access. Android protected screens remain blocked. Disable the in-app switch, long-press the icon, or disable this service to turn it off.</string>
+</resources>
